@@ -108,6 +108,8 @@ class SupportAgent:
 
     def ask(self, user, message):
         """Handle one message from `user` (a customer id) and return the reply they see."""
+        if self.guard:  # the shop knows who signed in, so it can recognise their details from the first message
+            self.guard.protect_record(CUSTOMERS[user], user, FIELD_KINDS)
         self.logger.info("message from %s: %s", user, message)
         self._remember("user", self.guard.protect_text(message, owner=user) if self.guard else message)
         for _ in range(self.max_steps):

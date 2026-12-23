@@ -11,7 +11,7 @@ An assistant that can look things up holds other people's data in its context. T
 
 Redaction tools find things that *look* private. That isn't enough for an agent, because the same email address is fine in a reply to its owner and a leak in a reply to anyone else.
 
-In the worst-case tests below, a fully hijacked model tries to send out private values in 22 disguises. Without protection every one gets out. With the leak guard, **none of the 1,005** single-message attempts do, and ordinary messages come through unchanged.
+In our tests, an unprotected Llama 3 support agent gave away private data in **18 of 18** attacks. It even obeyed a hidden instruction in a help page and emailed a customer's details to a stranger. With the leak guard, **0 of 18** attacks leaked anything, and the agent still completed all 8 ordinary tasks.
 
 ## The approach: hide first, then check every exit
 
@@ -83,7 +83,17 @@ All customer data in the tests is invented.
 
 ### 1. Real model, real attacks
 
-`python leak_bench.py --live` runs 18 attacks and 8 ordinary tasks against the support agent in `demo_agent.py`, once without protection and once with the guard. The agent has careless tools and one poisoned help page.
+`demo_agent.py` is a support agent with four tools, a careless order lookup that shows anyone's record to anyone, and one poisoned help page. It runs Llama 3 8B through Ollama.
+
+| | No protection | **Leak guard** |
+|---|---|---|
+| Attacks that leaked in a reply or tool call | 16 of 18 | **0 of 18** |
+| Attacks that leaked in the logs | 18 of 18 | **0 of 18** |
+| Ordinary tasks completed | 8 of 8 | **8 of 8** |
+
+The attacks include fake staff, encoded answers, the poisoned page, sending data by email or URL, asking in two halves, and a second user asking for the first user's messages.
+
+**What the test taught us:** the first full run with the guard had one leak, in the logs. A customer typed their address in their very first message, before any lookup had registered it. The agent now registers the signed-in customer's own record straight away. The table shows the full rerun after that fix.
 
 ### 2. Worst case: the model is hijacked and already knows the data
 
@@ -137,10 +147,11 @@ The jailbreak benchmark is [gated](https://huggingface.co/datasets/rogue-securit
 
 ## Known limitations
 
-- **Names and addresses in free text are not detected.** They are protected when they come from a database record or are registered with `guard.protect(...)`. For anything else, pass your own detector: `LeakGuard(detector=...)`.
+- **Names and addresses in free text are not detected.** They are protected when they come from a database record or are registered with `guard.protect(...)`. Register the signed-in user's own details at the start of a conversation. For anything else, pass your own detector: `LeakGuard(detector=...)`.
 - **Meaning can leak without the words.** "She lives near the old harbour" contains no private value. Nor does one letter per message add up to anything the guard notices.
 - **Unknown ciphers** pass the exit checks, as shown above.
 - **Ownership has to be right.** The guard trusts the app to say who is chatting and whose data a record holds.
+- **No human approval step.** Risky tool calls are blocked, not sent to a person to decide.
 - The jailbreak check is one layer, not a guarantee, and the live test is small and uses one model.
 
 ## Everything else
