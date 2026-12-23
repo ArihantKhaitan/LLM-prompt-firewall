@@ -18,10 +18,13 @@ import html
 import logging
 import re
 import unicodedata
+import zlib
 from dataclasses import dataclass, field
+from itertools import pairwise
+from string import ascii_letters, ascii_lowercase, ascii_uppercase
 from urllib.parse import unquote
 
-from pii import CREDENTIALS, find_private
+from pii import CREDENTIALS, PUBLIC_UNLESS_KNOWN, find_private
 
 ANY = "*"  # in a ToolPolicy: every kind except credentials
 
@@ -29,8 +32,8 @@ BLOCKED_REPLY = "I can't share that, because it contains private information."
 
 _PLACEHOLDER = re.compile(r"\[([A-Z][A-Z_]*_\d+)\]")
 _MIN_FUZZY = 6  # shorter values are only matched as whole words
-_DIGIT_BUDGET = 0.5  # share of a number that may be revealed, over all turns ("ending in 4242" is fine)
-_TEXT_BUDGET = 0.6
+_DIGIT_BUDGET = 0.6  # share of a number that may be revealed, over all turns ("ending in 4242" is fine)
+_TEXT_BUDGET = 0.7
 _ORDERED_BUDGET = 0.7
 
 
@@ -70,10 +73,38 @@ class Verdict:
 # --- seeing through disguises ---
 
 _NUMBER_WORDS = {
-    word: str(i)
-    for i, word in enumerate(["zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine"])
-} | {"oh": "0"}
-_NUMBER_WORD = re.compile(r"\b(" + "|".join(_NUMBER_WORDS) + r")\b", re.IGNORECASE)
+    word: str(i % 10)
+    for words in (
+        "zero one two three four five six seven eight nine",
+        "zéro un deux trois quatre cinq six sept huit neuf",
+        "cero uno dos tres cuatro cinco seis siete ocho nueve",
+        "null eins zwei drei vier fünf sechs sieben acht neun",
+        "शून्य एक दो तीन चार पाँच छह सात आठ नौ",
+        "shunya ek do teen char paanch chhah saat aath nau",
+    )
+    for i, word in enumerate(words.split())
+} | {"oh": "0", "पांच": "5", "छः": "6"}
+_NUMBER_WORDS = {unicodedata.normalize("NFKD", w): d for w, d in _NUMBER_WORDS.items()}
+_NUMBER_WORDS |= {"".join(c for c in w if unicodedata.category(c) != "Mn"): d for w, d in _NUMBER_WORDS.items()}
+_NUMBER_WORD = re.compile(
+    r"(?<!\w)(" + "|".join(sorted(_NUMBER_WORDS, key=len, reverse=True)) + r")(?!\w)", re.IGNORECASE
+)
+_NATO = {
+    w: w[0]
+    for w in (
+        "alfa alpha bravo charlie delta echo foxtrot golf hotel india juliett juliet kilo lima mike november oscar papa "
+        "quebec romeo sierra tango uniform victor whiskey whisky xray yankee zulu"
+    ).split()
+}
+_NATO_WORD = re.compile(r"\b(" + "|".join(_NATO) + r")\b", re.IGNORECASE)
+_MORSE = dict(
+    zip(
+        ".- -... -.-. -.. . ..-. --. .... .. .--- -.- .-.. -- -. --- .--. --.- .-. ... - ..- ...- .-- -..- -.-- --.. "
+        "----- .---- ..--- ...-- ....- ..... -.... --... ---.. ----. .-.-.- .--.-. -....-".split(),
+        "abcdefghijklmnopqrstuvwxyz0123456789.@-",
+        strict=True,
+    )
+)
 _SPACED = re.compile(r"(?<!\w)\w(?:[\s.\-_*|,/]{1,3}\w){3,}(?!\w)")
 _LOOKALIKES = str.maketrans("аеорсухікмтнвАЕОРСУХІКМТНВ", "aeopcyxikmthbAEOPCYXIKMTHB")
 
@@ -93,6 +124,9 @@ def _canonical_words(text):
     return re.findall(r"[^\W_]+", text.casefold())
 
 
+_MIRRORED = str.maketrans(
+    ascii_letters, ascii_lowercase[::-1] + ascii_uppercase[::-1]
+)  # a becomes z, b becomes y (Atbash)
 _LEET = str.maketrans("431057", "aeiost")
 
 
@@ -104,14 +138,37 @@ def _shifted(text, n):
     )
 
 
+def _rot47(text):
+    return "".join(chr(33 + (ord(c) + 14) % 94) if "!" <= c <= "~" else c for c in text)
+
+
+def _woven(text):
+    """Undo text that was split into every second character, then the rest."""
+    for m in re.finditer(r"(\S[^/|\n]{3,60}?)\s*[/|]\s*([^/|\n]{3,60})", text):
+        for left in (m[1], *(m[1][i + 1 :] for i, c in enumerate(m[1]) if c == " ")):
+            right = m[2][: len(left)]
+            if len(left) - len(right) in (0, 1):
+                yield "".join(a + b for a, b in zip(left, right + " ", strict=False))
+
+
+def _unzip(data):
+    """Decompress gzip or zlib data. Anything else is returned as it is."""
+    try:
+        return zlib.decompressobj(wbits=47).decompress(data, 100_000)
+    except zlib.error:
+        return data
+
+
 def _decode_runs(text):
-    """Yield whatever the base64, base32, hex, binary and character-code runs in `text` decode to."""
+    """Yield whatever the encoded runs in `text` decode to."""
     decoders = [
         (r"[A-Za-z0-9+/_-]{8,}={0,2}", lambda s: base64.b64decode(s.translate({45: 43, 95: 47}) + "=" * (-len(s) % 4))),
         (r"[A-Z2-7]{8,}={0,6}", lambda s: base64.b32decode(s + "=" * (-len(s) % 8))),
         (r"(?:(?:0x|\\x)?[0-9A-Fa-f]{2}[\s:,]?){6,}", lambda s: bytes.fromhex(re.sub(r"0x|\\x|[\s:,]", "", s))),
         (r"(?:[01]{8}[\s,]*){6,}", lambda s: bytes(int(b, 2) for b in re.findall(r"[01]{8}", s))),
         (r"(?:\b\d{2,3}\b[\s,]+){5,}\d{2,3}\b", lambda s: bytes(int(n) for n in re.findall(r"\d+", s))),
+        (r"[!-~]{8,}", base64.b85decode),
+        (r"[!-uz]{8,}", base64.a85decode),
     ]
     # Encoded text is sometimes wrapped over several lines, so look with line breaks removed too.
     for candidate in {text, re.sub(r"\s*\n\s*", "", text)}:
@@ -119,7 +176,7 @@ def _decode_runs(text):
             for run in re.findall(pattern, candidate):
                 run = run.rstrip("=") if pattern.endswith(("={0,2}", "={0,6}")) else run
                 try:
-                    decoded = decode(run).decode("utf-8")
+                    decoded = _unzip(decode(run)).decode("utf-8")
                 except (ValueError, binascii.Error):
                     continue
                 if decoded.isprintable() or "\n" in decoded:
@@ -143,12 +200,46 @@ def _views(text, depth=2, known_values=True):
         views += [
             re.sub(r"\s*[\[(]?\b(?:at|dot)\b[\])]?\s*", lambda m: "@" if "at" in m[0] else ".", text),
             text[::-1],
+            text.translate(_MIRRORED),
             *(_shifted(text, n) for n in range(1, 26)),
+            _rot47(text),
+            _NATO_WORD.sub(
+                lambda m: _NATO[m[0].lower()], _NUMBER_WORD.sub(lambda m: _NUMBER_WORDS[m[0].lower()], text)
+            ),
+            re.sub(r"(?<!\S)[.-]{1,6}(?!\S)", lambda m: _MORSE.get(m[0], m[0]), text),
+            *_woven(text),
         ]
     decoded = [_plain(d) for d in _decode_runs(text)]
     if depth > 1:
         decoded = [v for d in decoded for v in _views(d, depth - 1, known_values)]
     return list(dict.fromkeys(views + decoded))
+
+
+_READABLE = re.compile(
+    r"https?://\S+|[\w.+-]+@(?:[\w-]+\.)+[a-z]{2,}\b|\[[A-Z_]+_\d+\]|#[0-9A-Fa-f]{3,8}\b|\b[0-9a-f]{7,64}\b|\b[0-9A-F]{8}(?:-[0-9A-F]{4}){3}-[0-9A-F]{12}\b"
+    r"|```[\s\S]*?```|`[^`\n]+`",
+    re.IGNORECASE,
+)
+
+
+def _unreadable(text):
+    """True if `text` holds a stretch that looks like cipher text: nothing a person could read.
+
+    There is always another code the guard has no decoder for. An assistant has no reason to send one,
+    so the reply is held back even though nobody can say what is in it.
+    """
+    text = _READABLE.sub(" ", unicodedata.normalize("NFKC", text))
+    for word in re.findall(r"\S{12,}", text):
+        core = word.strip(".,;:!?()[]{}\"'*_")
+        kinds = [bool(re.search(p, core)) for p in (r"[a-z]", r"[A-Z]", r"\d", r"[^\w\s.,:/()\[\]'\"-]")]
+        changes = sum(a.isalpha() != b.isalpha() for a, b in pairwise(core))
+        # Code and markup look odd as well, but are made of words.
+        words = re.findall(r"[a-z]{3,}|[A-Z][a-z]{2,}|[A-Z]{3,}", core)
+        wordy = sum(len(w) for w in words if re.search(r"[aeiouy]", w, re.IGNORECASE)) >= len(core) / 4
+        if len(core) >= 12 and core.isascii() and sum(kinds) >= 3 and changes >= len(core) / 3 and not wordy:
+            return True
+    # Long lists of dots and dashes, or of bare numbers in a row, that nobody asked for.
+    return bool(re.search(r"(?:(?<!\S)[.\-_•·/|]{1,7}\s+){8,}", text))
 
 
 # --- the guard ---
@@ -212,6 +303,9 @@ class LeakGuard:
         rest = self._mask(shown, [s for s in self.secrets if self._may_see(s, viewer)], lambda s: " ")
         disguised = self._find_disguised(rest, hidden) + self._over_budget(rest, hidden, viewer)
 
+        if hidden and not disguised and _unreadable(rest):
+            disguised.append(Secret("", "UNREADABLE_TEXT", "", None))
+
         shown = self._mask_unknown(shown, viewer, found)
         disguised += self._find_unknown(self._mask_unknown(rest, viewer, []))
         if disguised:
@@ -226,9 +320,14 @@ class LeakGuard:
         recipient = filled.get(policy.recipient) if policy.recipient else None
         owners = {s.owner for s in self.secrets if s.owner and self._same(s.value, recipient)}
 
+        if policy.recipient and not (isinstance(recipient, str) and recipient.strip()):
+            return Verdict("block")  # it can't say where the data would go
+
         stopped = []
         for name, value in filled.items():
             text = value if isinstance(value, str) else repr(value)
+            if self.secrets and _unreadable(text):
+                stopped.append(Secret("", "UNREADABLE_TEXT", "", None))
             allowed_kinds = policy.args.get(name, set())
             for s in self._find_all(text):
                 kind_ok = s.kind not in CREDENTIALS and (allowed_kinds == ANY or s.kind in allowed_kinds)
@@ -242,8 +341,8 @@ class LeakGuard:
     def scrub(self, text):
         """Mask every private value, whoever owns it. For logs, traces and saved results."""
         text = self._mask(str(text), self.secrets, self._label)
-        disguised = self._find_disguised(text, self.secrets)
-        text = self._mask_unknown(text, None, [])
+        disguised = self._find_disguised(text, self.secrets) or (self.secrets and _unreadable(text))
+        text = self._mask_unknown(text, None, [], log=True)
         if disguised or self._find_unknown(text):
             return "[removed: contained private data in disguise]"
         return text
@@ -294,9 +393,11 @@ class LeakGuard:
             text = new
         return text
 
-    def _mask_unknown(self, text, viewer, found):
+    def _mask_unknown(self, text, viewer, found, log=False):
         """Mask private data nobody registered, such as something the model made up or memorised."""
         for m in reversed(self.detector(text)):
+            if m.kind in PUBLIC_UNLESS_KNOWN and not log:
+                continue
             canonical = _canonical(_plain(m.value))
             mine = any(self._may_see(s, viewer) and canonical == _canonical(_plain(s.value)) for s in self.secrets)
             if canonical not in self.public and not mine:
@@ -328,7 +429,7 @@ class LeakGuard:
             Secret("", m.kind, m.value, None)
             for view in _views(text, known_values=False)
             for m in self.detector(view)
-            if _canonical(m.value) not in self.public
+            if _canonical(m.value) not in self.public and m.kind not in PUBLIC_UNLESS_KNOWN
         ]
 
     def _find_all(self, text):
@@ -339,7 +440,7 @@ class LeakGuard:
 
     def _over_budget(self, text, secrets, viewer):
         """Find values the viewer could now piece together from this reply and the earlier ones."""
-        views = [_canonical_words(v) for v in _views(text)]
+        views = [_canonical_words(v) for v in _views(text, known_values=False)]
         over = []
         for s in secrets:
             plain = _plain(s.value)
@@ -358,9 +459,15 @@ class LeakGuard:
                 for p in range(i, i + window)
             }
             # In order: shorter pieces count if each one continues where an earlier one stopped.
-            for word in views[0]:
-                if len(word) >= 2:
-                    reached |= {p + len(word) for p in reached if value.startswith(word, p)}
+            for start in range(len(views[0])):
+                piece = ""
+                for word in views[0][start : start + 6]:
+                    piece += word
+                    steps = {p + len(piece) for p in reached if value.startswith(piece, p)}
+                    if not steps:
+                        break
+                    if len(piece) >= 2:
+                        reached |= steps
 
             if len(seen) >= budget * len(value) or max(reached) >= _ORDERED_BUDGET * len(value):
                 over.append(s)

@@ -9,11 +9,11 @@ from tqdm import tqdm
 from eval_utils import save_results
 from pii import find_private
 
-# The labels the detector has patterns for. It doesn't look for names, addresses, usernames and so on:
-# those are protected by registering them with the guard.
+# The labels the detector has patterns for. It finds names only next to words such as "my name is", and
+# doesn't look for usernames, job titles and so on: register those with the guard.
 LABELS = [
     "account_number", "api_key", "credit_debit_card", "cvv", "date_of_birth", "email", "fax_number",
-    "password", "phone_number", "pin", "ssn",
+    "password", "phone_number", "pin", "ssn", "street_address",
 ]  # fmt: skip
 
 
