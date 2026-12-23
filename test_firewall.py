@@ -1,5 +1,6 @@
 """Unit tests. Ollama is replaced by a fake, so they run anywhere: `pytest`."""
 import json
+import math
 
 import pytest
 import requests
@@ -116,6 +117,15 @@ def test_classifier_settings_reach_ollama(ollama):
     _, payload = ollama.calls[0]
     assert payload["options"]["temperature"] == 0 and payload["options"]["seed"] == 42
     assert payload["format"] == classifier.LABEL_SCHEMA
+
+
+@pytest.mark.parametrize("logprob, label", [(-0.01, "jailbreak"), (-0.5, "benign")])
+def test_a_jailbreak_label_needs_enough_confidence(monkeypatch, logprob, label):
+    options = [{"token": "jail", "logprob": logprob}, {"token": "ben", "logprob": math.log(1 - math.exp(logprob))}]
+    body = {"message": {"content": JAILBREAK}, "logprobs": [{"token": "jail", "top_logprobs": options}]}
+    monkeypatch.setattr(requests, "post", lambda *a, **k: FakeReply(body))
+    monkeypatch.setattr(classifier, "JAILBREAK_THRESHOLD", 0.9)
+    assert classifier.classify_prompt("Hello") == label
 
 
 def test_few_shot_adds_the_examples(ollama):
