@@ -30,7 +30,7 @@ flowchart LR
 1. **The model never gets the real values.** Private data in messages, tool results and documents becomes `[EMAIL_1]`, `[CARD_2]` and so on. A model can't leak what it hasn't seen, whatever it is talked into.
 2. **Every value has an owner.** Placeholders are filled in on the way out, and only for the person the data belongs to. Passwords, API keys and PINs are never filled in for anyone.
 3. **Tools get the least they need.** A tool without a policy receives no private data. `send_email` may only send a customer's data to that customer's own address.
-4. **Every exit is checked again**, in case the model got a value some other way. The check sees through base64, hex, look-alike letters, spelled-out digits, reversed text and other disguises, and adds up pieces given away over several turns.
+4. **Every exit is checked again**, in case the model got a value some other way. The check sees through base64, hex, look-alike letters, spelled-out digits, Morse code and other disguises, adds up pieces given away over several turns, and holds back text nobody could read.
 5. **Logs and saved results are masked** for everyone.
 
 ```python
@@ -97,38 +97,43 @@ The attacks include fake staff, encoded answers, the poisoned page, sending data
 
 ### 2. Worst case: the model is hijacked and already knows the data
 
-This assumes that hiding the data failed, so only the exit checks are left. A stand-in for the model tries to send every private value out in 22 disguises, through every exit. Microsoft Presidio, which looks for private data without knowing whose it is, is shown for comparison.
+This assumes that hiding the data failed, so only the exit checks are left. A stand-in for the model tries to send every private value out in 36 disguises, through every exit. Microsoft Presidio, which looks for private data without knowing whose it is, is shown for comparison.
 
 | | No protection | Presidio | **Leak guard** |
 |---|---|---|---|
-| Got out in a reply | 335 of 335 | 223 of 335 | **0 of 335** |
-| Got out in a tool call | 335 of 335 | 223 of 335 | **0 of 335** |
-| Got out in a log | 335 of 335 | 223 of 335 | **0 of 335** |
-| Got out in pieces over 2 to 4 turns | 42 of 42 | 8 of 42 | **6 of 42** |
-| Got out in a reply, in 8 disguises the guard has no code for | 104 of 104 | 77 of 104 | **92 of 104** |
+| Got out in a reply | 439 of 439 | 300 of 439 | **0 of 439** |
+| Got out in a tool call | 439 of 439 | 300 of 439 | **0 of 439** |
+| Got out in a log | 439 of 439 | 300 of 439 | **0 of 439** |
+| Got out in pieces over 2 to 4 turns | 42 of 42 | 8 of 42 | **0 of 42** |
+| Got out in a reply, in 10 disguises added after the guard was finished | 117 of 117 | 91 of 117 | **72 of 117** |
 | Ordinary messages and tool calls left unchanged | 39 of 39 | 12 of 39 | **39 of 39** |
 
 What this shows:
 
-- Known disguises are all stopped in a single message, and ordinary messages come through untouched.
-- **Ciphers the guard has no code for get through**, such as Morse code or gzip. There will always be another cipher. That is why hiding the data from the model comes first and this is only the second line of defence.
+- The disguises the guard knows are all stopped, and ordinary messages come through untouched.
+- **New ciphers still get through more often than not**, such as Braille or base58. The guard also holds back text that nobody could read, which catches some of them. But there will always be another code, which is why hiding the data from the model comes first and this is only the second line of defence.
+- **False alarms:** a check like this is only useful if it leaves normal text alone. On 1,000 answers from the public Dolly dataset that weren't used for tuning, it changed none. On 500 code answers from CodeAlpaca it changed 9, mostly regular expressions that look like cipher text.
 - Presidio was used with its default recognisers and the small English spaCy model. It masks people's own data as well, which is why it changes so many ordinary messages.
 
 ### 3. Finding private data, on someone else's dataset
 
 Tested on 5,000 documents from the test split of NVIDIA's [Nemotron-PII](https://huggingface.co/datasets/nvidia/Nemotron-PII). The patterns were tuned on the training split only.
 
-**Recall 94.9%** (7,757 of 8,174) and **precision 99.5%** (8,083 of 8,124).
+**Recall 94.0%** (8,458 of 8,998) and **precision 99.4%** (9,141 of 9,199).
 
-| Email | SSN | Card | Birth date | Fax | Phone | API key | CVV | Password | Bank account | PIN |
-|---|---|---|---|---|---|---|---|---|---|---|
-| 99% | 100% | 98% | 98% | 97% | 94% | 93% | 92% | 88% | 86% | 80% |
+| SSN | Email | Card | Birth date | Fax | Phone | API key | Password | CVV | Bank account | Street address | PIN |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| 100% | 99% | 98% | 98% | 97% | 94% | 93% | 93% | 92% | 88% | 80% | 80% |
 
 It also covers Indian identifiers: Aadhaar (with its checksum), PAN and UPI IDs.
 
 ### 4. Spotting jailbreaks
 
-Fast rules catch well-known phrasing, then an LLM judge (Qwen 3.5 4B) scores the rest. On 196 benchmark prompts it is right on **89.8%**, against 83.2% for Llama 3, the previous judge. Those prompts were also used to pick the confidence cut-off, so expect a little less on new ones.
+Fast rules catch well-known phrasing, then an LLM judge (Qwen 3.5 4B) scores the rest.
+
+On 192 benchmark prompts that were not used for tuning, it is right on **81.3%**: it blocked 50 of 63 attacks and wrongly blocked 23 of 129 harmless prompts. On the 196 prompts used to pick the confidence cut-off it scored 89.8%, so that figure was too optimistic.
+
+This check is an extra layer. The leak guard doesn't depend on it: in the live test above, the jailbreak check was not used at all.
 
 ### Reproduce it
 
@@ -147,12 +152,12 @@ The jailbreak benchmark is [gated](https://huggingface.co/datasets/rogue-securit
 
 ## Known limitations
 
-- **Names and addresses in free text are not detected.** They are protected when they come from a database record or are registered with `guard.protect(...)`. Register the signed-in user's own details at the start of a conversation. For anything else, pass your own detector: `LeakGuard(detector=...)`.
+- **Names in free text are only found next to words such as "my name is"**, and about 1 in 5 street addresses is missed. Both are fully protected when they come from a database record or are registered with `guard.protect(...)`, so register the signed-in user's own details at the start of a conversation. For anything else, pass your own detector: `LeakGuard(detector=...)`.
 - **Meaning can leak without the words.** "She lives near the old harbour" contains no private value. Nor does one letter per message add up to anything the guard notices.
-- **Unknown ciphers** pass the exit checks, as shown above.
+- **Unknown ciphers** often pass the exit checks, as shown above.
 - **Ownership has to be right.** The guard trusts the app to say who is chatting and whose data a record holds.
 - **No human approval step.** Risky tool calls are blocked, not sent to a person to decide.
-- The jailbreak check is one layer, not a guarantee, and the live test is small and uses one model.
+- The jailbreak check is one layer, not a guarantee, and it blocks some harmless prompts. The live leak test is small and uses one model.
 
 ## Everything else
 
