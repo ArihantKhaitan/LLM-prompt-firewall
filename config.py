@@ -10,6 +10,7 @@ REQUEST_TIMEOUT = float(os.getenv("FIREWALL_TIMEOUT", "300"))  # seconds
 
 USE_FEW_SHOT = True  # or False
 USE_RULES = os.getenv("FIREWALL_USE_RULES", "1") != "0"  # fast pattern check before the LLM
+USE_LEAK_GUARD = os.getenv("FIREWALL_USE_LEAK_GUARD", "1") != "0"  # hide private data from the model
 
 # Text longer than this is classified in overlapping pieces, so that an attack
 # can't be hidden behind padding that overflows the model's context window.

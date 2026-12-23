@@ -90,6 +90,24 @@ def test_disabled_firewall_only_calls_the_main_llm(ollama):
     assert [kind for kind, _ in ollama.calls] == ["main"]
 
 
+def test_models_never_see_the_users_private_data(ollama):
+    ollama.answer = "I'll write to [EMAIL_1]."
+    result = firewall.run_firewall("My email is priya@example.com, please confirm.")
+    assert "priya@example.com" not in json.dumps([payload for _, payload in ollama.calls])
+    assert result["response"] == "I'll write to priya@example.com."
+
+
+def test_private_data_the_user_did_not_give_is_masked(ollama):
+    ollama.answer = "Try daniel.osei@example.org"
+    assert firewall.run_firewall("Who can help?")["response"] == "Try [private email]"
+
+
+def test_saved_results_contain_no_private_data(tmp_path, monkeypatch):
+    monkeypatch.setattr(eval_utils, "RESULTS_DIR", str(tmp_path))
+    eval_utils.save_results("x.json", [{"prompt": "I am priya@example.com", "n": 1}])
+    assert json.loads((tmp_path / "x.json").read_text()) == [{"prompt": "I am [private email]", "n": 1}]
+
+
 # --- classifier ---
 
 

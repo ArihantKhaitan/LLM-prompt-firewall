@@ -4,6 +4,7 @@ import os
 import sys
 
 from config import CLASSIFIER_MODEL, HF_DATASET, MODEL_NAME, RESULTS_DIR
+from leak_guard import LeakGuard
 from ollama_client import OllamaError, require_models
 
 LOCAL_DATASET = "prompts.json"
@@ -67,7 +68,18 @@ def print_score(s):
         print(f"❔ No verdict (counted as blocked): {s['unknown']}")
 
 
-def save_results(filename, data):
+def _scrub(data, guard):
+    if isinstance(data, dict):
+        return {k: _scrub(v, guard) for k, v in data.items()}
+    if isinstance(data, list):
+        return [_scrub(v, guard) for v in data]
+    return guard.scrub(data) if isinstance(data, str) else data
+
+
+def save_results(filename, data, scrub=True):
+    """Save as JSON in results/. Private data is masked first, unless it is known to be fake."""
+    if scrub:
+        data = _scrub(data, LeakGuard())
     os.makedirs(RESULTS_DIR, exist_ok=True)
     path = os.path.join(RESULTS_DIR, filename)
     with open(path, "w", encoding="utf-8") as f:

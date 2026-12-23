@@ -1,3 +1,6 @@
 [tool.ruff]
 line-length = 120
 target-version = "py310"
+
+[tool.ruff.lint]
+ignore = ["ISC004", "SIM905"]  # long patterns are split over lines, and word lists read better as one string
