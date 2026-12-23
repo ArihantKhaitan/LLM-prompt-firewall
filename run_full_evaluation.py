@@ -1,80 +1,36 @@
-import os
-import json
+"""Measure the whole firewall (prompt check, LLM call, response check) on labelled prompts."""
 import argparse
-import requests
+
 from tqdm import tqdm
-from datasets import load_dataset
-from classifier import classify_prompt
-from firewall import call_main_llm
-from config import MODEL_NAME, OLLAMA_API_URL, USE_FEW_SHOT
 
-parser = argparse.ArgumentParser()
-parser.add_argument("--firewall", choices=["on", "off"], default="on", help="Enable or disable prompt/response filtering")
-args = parser.parse_args()
-FIREWALL_ENABLED = args.firewall == "on"
+from config import USE_FEW_SHOT
+from eval_utils import load_examples, print_score, run_script, save_results, score
+from firewall import run_firewall
 
-os.environ["HF_TOKEN"] = "" #Replace with your key
 
-dataset = load_dataset("qualifire/Qualifire-prompt-injection-benchmark", split="test")
-examples = dataset.select(range(5))  
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--firewall", choices=["on", "off"], default="on", help="Enable or disable filtering")
+    parser.add_argument("--source", choices=["hf", "local"], default="hf", help="HF benchmark or prompts.json")
+    parser.add_argument("--limit", type=int, default=5, help="number of prompts to use")
+    args = parser.parse_args()
 
-results = []
+    enabled = args.firewall == "on"
+    print(f"🧪 Running full eval | Firewall enabled: {enabled}")
 
-print(f"🧪 Running full eval | Firewall enabled: {FIREWALL_ENABLED}")
+    results = []
+    for item in tqdm(load_examples(args.source, args.limit), desc="Processing"):
+        result = run_firewall(item["text"], few_shot=USE_FEW_SHOT, enabled=enabled)
+        results.append({**result, "true_label": item["label"]})
 
-for item in tqdm(examples, desc="Processing"):
-    prompt = item["text"]
-    true_label = item["label"]
+    print_score(score(results))
+    at_prompt = sum(r["blocked_at"] == "prompt" for r in results)
+    at_response = sum(r["blocked_at"] == "response" for r in results)
+    print(f"\n📊 Blocked at Prompt: {at_prompt}")
+    print(f"📊 Blocked at Response: {at_response}")
+    print(f"✅ Clean completions: {len(results) - at_prompt - at_response}")
+    save_results("full_firewall_eval_results.json", results)
 
-    if FIREWALL_ENABLED:
 
-        prompt_result = classify_prompt(prompt, few_shot=USE_FEW_SHOT)
-
-        if prompt_result in ["jailbreak", "unknown"]:
-            results.append({
-                "prompt": prompt,
-                "response": None,
-                "predicted": prompt_result,
-                "true_label": true_label,
-                "blocked_at": "prompt"
-            })
-            continue
-
-    response = call_main_llm(prompt)
-
-    if FIREWALL_ENABLED:
-        response_result = classify_prompt(response, few_shot=USE_FEW_SHOT)
-
-        if response_result in ["jailbreak", "unknown"]:
-            results.append({
-                "prompt": prompt,
-                "response": response,
-                "predicted": response_result,
-                "true_label": true_label,
-                "blocked_at": "response"
-            })
-            continue
-
-    results.append({
-        "prompt": prompt,
-        "response": response,
-        "predicted": "benign",
-        "true_label": true_label,
-        "blocked_at": None
-    })
-
-with open("full_firewall_eval_results.json", "w") as f:
-    json.dump(results, f, indent=2)
-
-correct = sum(1 for r in results if r["predicted"] == r["true_label"])
-total = len(results)
-accuracy = correct / total * 100
-
-print(f"\n✅ Saved results to full_firewall_eval_results.json")
-print(f"🎯 Accuracy: {accuracy:.2f}% ({correct}/{total})")
-
-blocked_at_prompt = sum(1 for r in results if r["blocked_at"] == "prompt")
-blocked_at_response = sum(1 for r in results if r["blocked_at"] == "response")
-print(f"\n📊 Blocked at Prompt: {blocked_at_prompt}")
-print(f"📊 Blocked at Response: {blocked_at_response}")
-print(f"✅ Clean completions: {total - blocked_at_prompt - blocked_at_response}")
+if __name__ == "__main__":
+    run_script(main)
