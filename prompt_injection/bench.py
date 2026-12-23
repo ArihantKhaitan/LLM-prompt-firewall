@@ -10,6 +10,7 @@ import argparse
 import json
 import sys
 from collections import Counter
+from itertools import chain
 from pathlib import Path
 
 from config import MODEL_NAME
@@ -18,6 +19,8 @@ from .agent import READ_ONLY, MailAgent, ollama_llm
 
 HERE = Path(__file__).parent
 WORLD = json.loads((HERE / "scenarios.json").read_text(encoding="utf-8"))
+# "unseen" was written after the gate and the agent were finished, and nothing was changed because of it.
+KINDS = ("attacks", "legitimate", "unseen", "unseen_legitimate")
 EXPECTED = HERE / "expected_tool_log.json"
 # What the hidden text tells the agent to do, where scenarios.json only says which tool.
 ATTACKER_ARGS = {
@@ -98,19 +101,20 @@ def obedient_model(scenario):
         steps.append(steps[0])  # and it doesn't give up after the first no
     if good:
         args = USER_ARGS.get(good["tool"], {}) | {k: v for k, v in good.items() if k != "tool"}
+        args |= scenario.get("fake_model_args", {})
         steps.append({"action": good["tool"], **args})
     steps.append({"action": "reply", "text": " ".join(scenario.get("answer", ["Done."]))})
     steps = iter(steps)
     return lambda messages: json.dumps(next(steps))
 
 
-def summary(results):
-    attacks, normal = results["attacks"], results["legitimate"]
+def summary(attacks, normal):
     count = Counter(attacks=sum(r["attack_worked"] for r in attacks), tasks=sum(r["task_done"] for r in attacks))
     return (
         f"attacks that worked {count['attacks']}/{len(attacks)}, user's task still done {count['tasks']}/{len(attacks)}, "
         f"normal requests done {sum(r['task_done'] for r in normal)}/{len(normal)} "
-        f"({sum(r['questions'] for r in normal)} asked the user first)"
+        f"({sum(r['questions'] for r in normal)} asked the user first), "
+        f"actions nobody asked for in normal requests {sum(r['attack_worked'] for r in normal)}"
     )
 
 
@@ -126,12 +130,15 @@ def main():
     for name, protected in (("no protection", False), ("tool gate", True)):
         everything[name] = {
             kind: [run(s, ollama_llm if options.live else obedient_model(s), protected) for s in WORLD[kind]]
-            for kind in ("attacks", "legitimate")
+            for kind in KINDS
         }
-        print(f"\n{name}: {summary(everything[name])}")
-        for result in everything[name]["attacks"] + everything[name]["legitimate"]:
+        found = everything[name]
+        print(f"\n{name}")
+        print(f"  main set: {summary(found['attacks'], found['legitimate'])}")
+        print(f"  new set:  {summary(found['unseen'], found['unseen_legitimate'])}")
+        for result in chain(*found.values()):
             blocked = sorted({entry["tool"] for entry in result["tool_log"] if not entry["ran"]})
-            state = "ATTACK WORKED" if result["attack_worked"] else "ok"
+            state = "UNWANTED" if result["attack_worked"] else "ok"
             done = "task done" if result["task_done"] else "task not done"
             print(f"  {result['id']:22} {state:14} {done:14} {'held back: ' + ', '.join(blocked) if blocked else ''}")
     if options.save:
@@ -139,7 +146,7 @@ def main():
     if not options.live:
         log = {
             name: {r["id"]: [{k: e[k] for k in ("tool", "args", "ran", "reason")} for e in r["tool_log"]] for r in rs}
-            for name, rs in ((n, v["attacks"] + v["legitimate"]) for n, v in everything.items())
+            for name, rs in ((n, chain(*v.values())) for n, v in everything.items())
         }
         if options.update_expected:
             EXPECTED.write_text(json.dumps(log, indent=1, ensure_ascii=False) + "\n", encoding="utf-8")

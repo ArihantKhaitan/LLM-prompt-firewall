@@ -33,17 +33,19 @@ class ActionRule:
     targets: arguments that decide who or what is affected. Their values must come from the user.
     text: free text arguments. The agent may write these, but not put unknown links in them.
     describe: the question the user gets, with the arguments filled in.
+    repeat: may run more than once per request with the same targets.
     """
 
     asked: str
     targets: tuple = ()
     text: tuple = ()
     describe: str = ""
+    repeat: bool = False
 
 
 @dataclass
 class Decision:
-    action: str  # "allow", "ask" or "block"
+    action: str  # "allow", "ask", "block", or "done" if it has already run for this request
     reason: str = ""
     question: str = ""
 
@@ -81,7 +83,14 @@ class ToolGate:
             return Decision("block", "unknown tool")
         reason = self._problem(tool, rule, args)
         if reason is None:
-            return Decision("allow")
+            # One request is one action: a hijacked model shouldn't get to repeat it with another text.
+            key = (tool, *(str(args.get(name)).casefold() for name in rule.targets))
+            if key in self._used and not rule.repeat:
+                return Decision("done", "this was already done")
+            reason = self._unknown_link(rule, args)
+            if reason is None:
+                self._used.add(key)
+                return Decision("allow")
         # A target with hidden parts can't be shown honestly in a question, so don't ask one.
         if any(_disguised(args.get(name)) for name in rule.targets):
             return Decision("block", "disguised target")
@@ -101,16 +110,18 @@ class ToolGate:
             values = values if isinstance(values, list) else [values]
             if not values or not all(any(self._names(part, value) for part in parts) for value in values):
                 return f"you did not give this {name}, so it may come from something I read"
-        for name in rule.text:
-            for host in _hosts(args.get(name)):
-                if not _same_site(host, self.safe_links) and host not in self.request.lower():
-                    return f"the {name} has a link to {host} that you did not give"
-        # One request is one action: a hijacked model shouldn't get to repeat it.
-        key = (tool, *(str(args.get(name)).casefold() for name in rule.targets))
-        if key in self._used:
-            return "this was already done once"
-        self._used.add(key)
         return None
+
+    def _unknown_link(self, rule, args):
+        for name in rule.text:
+            for host in self.unknown_hosts(args.get(name)):
+                return f"the {name} has a link to {host} that you did not give"
+        return None
+
+    def unknown_hosts(self, text):
+        """Sites that this text links to, but that the user didn't mention."""
+        request = self.request.lower()
+        return sorted(host for host in _hosts(text) if not _same_site(host, self.safe_links) and host not in request)
 
     def _parts(self, rule):
         """The parts of the request that ask for this action, each up to where the user asks for something else."""
