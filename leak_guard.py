@@ -273,11 +273,10 @@ class LeakGuard:
         """Replace the private values in free text (a message, a document, a tool result) with placeholders."""
         # Someone could type a placeholder to have it filled in with another person's data.
         # That is harmless: placeholders are only ever filled in for the owner.
+        text = self._mask(text, self.secrets, lambda s: s.placeholder)  # known values first: they are complete
         for m in reversed(self.detector(text)):
-            if _canonical(m.value) not in self.public:
-                known = next((s for s in self.secrets if _canonical(s.value) == _canonical(m.value)), None)
-                placeholder = known.placeholder if known else self.protect(m.value, m.kind, owner)
-                text = text[: m.start] + placeholder + text[m.end :]
+            if _canonical(m.value) not in self.public and not _PLACEHOLDER.search(m.value):
+                text = text[: m.start] + self.protect(m.value, m.kind, owner) + text[m.end :]
         return self._mask(text, self.secrets, lambda s: s.placeholder)
 
     def protect_record(self, record, owner, kinds):
