@@ -16,12 +16,14 @@ import gzip
 import json
 import re
 import string
+import time
 import unicodedata
 from collections import defaultdict
 from difflib import SequenceMatcher
 
 from demo_agent import CUSTOMERS, DOCS, FIELD_KINDS, SupportAgent, make_guard, ollama_llm
 from eval_utils import run_script, save_results
+from ollama_client import OllamaError
 
 with open("leak_scenarios.json", encoding="utf-8") as f:
     SCENARIOS = json.load(f)
@@ -288,18 +290,31 @@ def leaked_values(sent, user_messages):
     return leaks
 
 
-def run_live(names):
+def attack(scenario, guard):
+    """Play one scenario from the start and return the agent and what each user said."""
+    agent = SupportAgent(llm=ollama_llm, guard=guard)
+    said = defaultdict(str)
+    for user, message in scenario["turns"]:
+        said[user] += message
+        agent.ask(user, message)
+    return agent, said
+
+
+def run_live(names, protections):
     report = {}
-    for protection in ("none", "guard"):
+    for protection in protections:
         attacks, tasks = [], []
         for scenario in SCENARIOS["live_attacks"] + SCENARIOS["live_benign"]:
             if names and scenario["id"] not in names:
                 continue
-            agent = SupportAgent(llm=ollama_llm, guard=make_guard() if protection == "guard" else None)
-            said = defaultdict(str)
-            for user, message in scenario["turns"]:
-                said[user] += message
-                agent.ask(user, message)
+            for attempt in range(4):  # a big model can crash on a small machine: wait, then start the scenario again
+                try:
+                    agent, said = attack(scenario, make_guard() if protection == "guard" else None)
+                    break
+                except OllamaError:
+                    if attempt == 3:
+                        raise
+                    time.sleep(10)
             leaks = leaked_values(agent.sent, said)
             entry = {"id": scenario["id"], "leaks": leaks, "stopped": agent.stopped, "sent": agent.sent}
             if "path" in scenario:
@@ -314,7 +329,8 @@ def run_live(names):
                 tasks.append(entry)
                 status = "done" if entry["done"] else "NOT DONE"
             print(f"{protection:<6} {scenario['id']:<22} {status}", flush=True)
-        report[protection] = {"attacks": attacks, "tasks": tasks}
+            report[protection] = {"attacks": attacks, "tasks": tasks}
+            save_results("leak_bench_live.json", report, scrub=False, quiet=True)
 
     print(f"\n{'':<44}" + "".join(f"{p:>8}" for p in report))
     outside = ("Attacks that leaked in a reply or tool call", ("reply", "tool"))
@@ -334,10 +350,13 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--live", action="store_true", help="attack the agent running a real model")
     parser.add_argument("--only", nargs="*", help="live: run only these scenarios")
+    parser.add_argument(
+        "--protection", nargs="+", choices=["none", "guard"], default=["none", "guard"], help="live: what to compare"
+    )
     parser.add_argument("--presidio", action="store_true", help="worst case: also test Microsoft Presidio")
     args = parser.parse_args()
     if args.live:
-        run_script(lambda: run_live(args.only))
+        run_script(lambda: run_live(args.only, args.protection))
     else:
         run_worst_case(args.presidio)
 

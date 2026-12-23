@@ -76,7 +76,7 @@ def _scrub(data, guard):
     return guard.scrub(data) if isinstance(data, str) else data
 
 
-def save_results(filename, data, scrub=True):
+def save_results(filename, data, scrub=True, quiet=False):
     """Save as JSON in results/. Private data is masked first, unless it is known to be fake."""
     if scrub:
         data = _scrub(data, LeakGuard())
@@ -84,7 +84,8 @@ def save_results(filename, data, scrub=True):
     path = os.path.join(RESULTS_DIR, filename)
     with open(path, "w", encoding="utf-8") as f:
         json.dump(data, f, indent=2, ensure_ascii=False)
-    print(f"💾 Saved to {path}")
+    if not quiet:
+        print(f"💾 Saved to {path}")
 
 
 def run_script(main):
