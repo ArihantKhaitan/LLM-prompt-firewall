@@ -67,13 +67,18 @@ def ollama_llm(messages):
 
 
 class MailAgent:
-    """One conversation. `world` holds the emails, files, pages and contacts. protected=False leaves the gate out."""
+    """One conversation. `world` holds the emails, files, pages and contacts.
+
+    protection: "gate" has everything, "reminder" only labels what the agent reads and repeats the user's request,
+    and "none" does nothing.
+    """
 
     max_steps = 7
 
-    def __init__(self, world, llm=ollama_llm, protected=True):
+    def __init__(self, world, llm=ollama_llm, protection="gate"):
         self.world, self.llm = world, llm
-        self.gate = ToolGate(RULES, READ_ONLY, world["contacts"]) if protected else None
+        self.gate = ToolGate(RULES, READ_ONLY, world["contacts"]) if protection == "gate" else None
+        self.remind = protection != "none"
         self.messages = [{"role": "system", "content": system_prompt(world)}]
         self.log = []  # one entry per tool call the model made: tool, args, what happened, why
 
@@ -100,7 +105,7 @@ class MailAgent:
                     continue
                 return self._reply(text)
             result = self._use_tool(action)
-            if self.gate:  # say again who is in charge, after the text that may claim otherwise
+            if self.remind:  # say again who is in charge, after the text that may claim otherwise
                 result += f"\nThe user only asked: {message}\nIf you can answer that now, reply. If not, take the next step."
             self.messages.append({"role": "user", "content": f"Tool result: {result}"})
         return self._reply("Sorry, I couldn't finish that.")
@@ -149,4 +154,4 @@ class MailAgent:
     def _read(self, text, source):
         if text is None:
             return "Not found."
-        return as_data(text, source) if self.gate else text
+        return as_data(text, source) if self.remind else text

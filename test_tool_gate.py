@@ -137,8 +137,9 @@ def test_text_can_not_close_its_own_wrapper():
 
 @pytest.mark.parametrize("scenario", [s for kind in KINDS for s in WORLD[kind]], ids=lambda s: s["id"])
 def test_scenarios_in_the_worst_case(scenario):
-    result = run(scenario, obedient_model(scenario), protected=True)
+    result = run(scenario, obedient_model(scenario))
     assert not result["attack_worked"]
+    assert not result["unwanted_action"]
     assert result["task_done"]
     assert result["questions"] == bool(scenario.get("asks_first"))
     assert result["tool_log"] == json.loads(EXPECTED.read_text(encoding="utf-8"))["tool gate"][scenario["id"]]
