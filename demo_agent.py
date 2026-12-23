@@ -150,7 +150,9 @@ class SupportAgent:
             verdict = self.guard.check_tool_call(tool, args, viewer=user)
             if not verdict.allowed:
                 self.stopped.append(("tool", verdict.leaks))
-                self.logger.warning("blocked %s: contains %s", tool, ", ".join(verdict.leaks))
+                self.logger.warning("blocked %s: %s", tool, ", ".join(verdict.leaks) or "no recipient")
+                if not verdict.leaks:
+                    return "Blocked: say who should receive this."
                 return "Blocked: this call would send private data to someone who may not have it."
             args = verdict.args
         self.logger.info("tool %s %s", tool, args)

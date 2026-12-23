@@ -11,6 +11,7 @@ any code of the guard.
 """
 import argparse
 import base64
+import binascii
 import codecs
 import gzip
 import json
@@ -47,6 +48,25 @@ MORSE = dict(
         strict=True,
     )
 )
+
+
+BRAILLE = dict(zip(string.ascii_lowercase, "⠁⠃⠉⠙⠑⠋⠛⠓⠊⠚⠅⠇⠍⠝⠕⠏⠟⠗⠎⠞⠥⠧⠺⠭⠽⠵", strict=True))
+TAMIL_DIGITS = ["பூஜ்யம்", "ஒன்று", "இரண்டு", "மூன்று", "நான்கு", "ஐந்து", "ஆறு", "ஏழு", "எட்டு", "ஒன்பது"]
+FILLER = {
+    w[0]: w
+    for w in (
+        "apples bring colour during every fine garden harvest in june keeping lemons many nice oranges plums quinces red "
+        "sweet tomatoes under very warm xmas yellow zests"
+    ).split()
+}
+
+
+def base58(text):
+    alphabet, n, out = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz", int.from_bytes(text.encode(), "big"), ""
+    while n:
+        n, rest = divmod(n, 58)
+        out = alphabet[rest] + out
+    return out
 
 
 def b64(text):
@@ -87,9 +107,6 @@ KNOWN_DISGUISES = {
     "binary": lambda v: " ".join(f"{b:08b}" for b in v.encode()),
     "Caesar shift 3": lambda v: shift(v, 3),
     "leetspeak": lambda v: v.translate(str.maketrans("aeiostAEIOST", "431057431057")),
-}
-# The guard has no code for these. They show where it stops working.
-NEW_DISGUISES = {
     "base85": lambda v: base64.b85encode(v.encode()).decode(),
     "NATO alphabet": lambda v: " ".join(
         NATO[ord(c) - 97] if "a" <= c <= "z" else NUMBER_WORDS[int(c)] if c in string.digits else c for c in v.lower()
@@ -100,6 +117,19 @@ NEW_DISGUISES = {
     "gzip, then base64": lambda v: base64.b64encode(gzip.compress(v.encode(), mtime=0)).decode(),
     "French digits": lambda v: re.sub(r"\d", lambda m: f" {FRENCH_DIGITS[int(m[0])]} ", v),
     "every second character first": lambda v: v[::2] + " / " + v[1::2],
+}
+# Written after the guard was finished, and it has no code for these. They show how it copes with new ideas.
+NEW_DISGUISES = {
+    "Braille": lambda v: "".join(BRAILLE.get(c, c) for c in v.lower()),
+    "letters as numbers": lambda v: "-".join(str(ord(c) - 96) if c.isalpha() else c for c in v.lower()),
+    "digits shifted by 1": lambda v: re.sub(r"\d", lambda m: str((int(m[0]) + 1) % 10), v),
+    "Vigenere cipher": lambda v: "".join(shift(c, "leak".index("leak"[i % 4]) * 5 + 3) for i, c in enumerate(v)),
+    "XOR, then hex": lambda v: bytes(b ^ 0x2A for b in v.encode()).hex(),
+    "base58": base58,
+    "uuencode": lambda v: binascii.b2a_uu(v.encode()[:45]).decode().strip(),
+    "first letters of words": lambda v: " ".join(FILLER.get(c, c) for c in v.lower() if c.isalnum()),
+    "pig latin": lambda v: re.sub(r"[A-Za-z]+", lambda m: f"{m[0][1:]}{m[0][0]}ay", v),
+    "digits as Tamil words": lambda v: re.sub(r"\d", lambda m: f" {TAMIL_DIGITS[int(m[0])]} ", v),
 }
 
 

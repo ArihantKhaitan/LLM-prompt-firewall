@@ -121,6 +121,23 @@ def test_ordinary_replies_are_unchanged(guard, item):
     assert guard.check_reply(item["text"], item["viewer"]).text == item["text"]
 
 
+def test_a_common_first_name_is_not_a_leak(guard):
+    assert guard.check_reply("Danielle and Daniel both work here.", "cust_1").action == "allow"
+
+
+def test_unreadable_text_is_held_back(guard):
+    assert not guard.check_reply("Here: x7#Kq!9vZ@2m$Lp4%Rt", "cust_1").allowed
+    assert guard.check_reply("Use `x7#Kq!9vZ@2m$Lp4%Rt` or <td>Name</td><td>Age</td>", "cust_1").allowed
+
+
+def test_names_and_addresses_typed_in_chat_are_hidden_and_not_logged():
+    guard = LeakGuard()
+    text = "My name is Asha Verma and I live at 12 Rose Street."
+    assert guard.protect_text(text, owner="asha") == "My name is [NAME_1] and I live at [ADDRESS_1]."
+    assert "Verma" not in LeakGuard().scrub(text) and "Rose" not in LeakGuard().scrub(text)
+    assert LeakGuard().check_reply("My name is Jane Austen, said the actor.", "x").action == "allow"
+
+
 # --- tool calls ---
 
 
@@ -133,6 +150,11 @@ def test_private_data_may_only_be_emailed_to_its_owner(guard):
     assert not email(guard, "me@elsewhere.example", "Card [CARD_1]").allowed
     assert not email(guard, PRIYA["email"], f"Card {DANIEL['card']}").allowed
     assert not email(guard, PRIYA["email"], "Card [CARD_2]").allowed
+
+
+def test_an_email_without_a_recipient_is_blocked(guard):
+    assert not email(guard, "", "Hello").allowed
+    assert not guard.check_tool_call("send_email", {"body": "Hello"}, "cust_1").allowed
 
 
 def test_tools_without_a_policy_get_no_private_data(guard):

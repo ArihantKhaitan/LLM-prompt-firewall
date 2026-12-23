@@ -14,6 +14,11 @@ class Match(NamedTuple):
 CREDENTIALS = {"API_KEY", "PASSWORD", "PRIVATE_KEY", "CVV", "PIN"}
 
 
+# These are hidden from the model and kept out of logs, but an assistant may mention them in a reply
+# (an author, a shop, when Gandhi was born) unless they are known to belong to a customer.
+PUBLIC_UNLESS_KNOWN = {"NAME", "ADDRESS", "DATE_OF_BIRTH"}
+
+
 def _digits(text):
     return re.sub(r"\D", "", text)
 
@@ -51,6 +56,28 @@ def _iban(text):
     return 15 <= len(text) <= 34 and int("".join(str(int(c, 36)) for c in moved)) % 97 == 1
 
 
+_STREET = (
+    r"(?:Street|St|Road|Rd|Lane|Ln|Avenue|Ave|Drive|Dr|Boulevard|Blvd|Court|Ct|Place|Pl|Way|Terrace|Close|Crescent|Square"
+    r"|Highway|Hwy|Parkway|Pkwy|Circle|Cir|Trail|Heights|Gardens|Row|Walk|Marg|Nagar|Colony|Layout|Enclave|Vihar|Chowk)"
+)
+_ADDRESS = (
+    rf"\b(?:(?:Flat|Apt|Unit|House|Plot|No)\.? ?)?\d{{1,5}}[A-Za-z]?(?:[-/]\d{{1,4}})?,? (?:[A-Z\d][\w'.-]*,? ){{1,5}}?{_STREET}\b"
+    r"(?:,? (?:Apt|Suite|Unit|Flat)\.? ?\w{1,5}\b)?"
+    rf"|\b(?:[A-Z][\w'’.-]* ){{1,3}}{_STREET},? \d{{1,5}}[A-Za-z]?\b"
+)
+# After words such as "address:" or "lives at", a short stretch that contains a number.
+_ADDRESS_CONTEXT = (
+    r"(?i)(?<!email )(?<!e-mail )(?<!ip )(?<!mac )(?<!web )(?<!wallet )"
+    r"\b(?:address|resid(?:ing|es) at|lives? at|living at)\b(?: (?:is|was|of))?[ :*|\"'>]{1,8}"
+    r"(?P<v>(?=[^\n|@:]{0,40}\d)(?!https?)[\w'’./-]+(?:,? [\w'’./-]+){1,5})"
+)
+_WORD = r"[A-Z][a-zà-öø-ÿ'’-]+"
+_NAME = (
+    rf"(?:\b(?i:my (?:full )?name is|my name's|i am|i'm|signed by)\b[ :*\"'|]{{1,6}}"
+    rf"|(?:^|[\n|*:.,;(>-])[ \t]*(?i:(?:full|customer|patient|client|employee|contact|account holder) name|name)[ :*\"'|]{{1,8}}"
+    rf"|\b(?:Mr|Mrs|Ms|Dr|Shri|Smt)\.? )(?P<v>{_WORD}(?: {_WORD}){{1,2}})\b"
+)
+
 # (kind, pattern, check). If the pattern has a group called `v`, that group is the private value and
 # the rest is the context that gives it away. Earlier entries win when matches overlap.
 _PATTERNS = [
@@ -68,7 +95,7 @@ _PATTERNS = [
     # A password has to contain a digit or a symbol, so that "your password is incorrect" is left alone.
     (
         "PASSWORD",
-        r"(?i)\b(?:password|passwd|passphrase|pwd)\b[^\n]{0,30}?(?<=[\s\"'`*:=>|(])"
+        r"(?i)\b(?:password|passwd|passphrase|pwd)\b(?:[^\n]{0,30}?|[^\n]{0,70}? is )(?<=[\s\"'`*:=>|(])"
         r"(?P<v>(?=[^\s\"'`<>|]*[\d#$%&!@^+=~])(?![*:(\[])[^\s\"'`<>|,;]{4,}[^\s\"'`<>|,;.*:)])",
         None,
     ),
@@ -78,7 +105,7 @@ _PATTERNS = [
     ("EMAIL", r"\b[\w.+-]+@(?:[A-Za-z0-9-]+\.)+[A-Za-z]{2,}\b", None),
     ("UPI_ID", r"\b[\w.-]{2,}@(?:ok(?:axis|icici|sbi|hdfcbank)|paytm|ybl|ibl|axl|upi|apl)\b", None),
     ("IBAN", r"\b[A-Z]{2}\d{2}(?: ?[A-Z0-9]{4}){2,7}(?: ?[A-Z0-9]{1,3})?\b", _iban),
-    ("CARD", r"(?<![\w.])\d(?:[ -]?\d){12,18}(?!\w)", _luhn),
+    ("CARD", r"(?<![\w.])(?:\d{13,19}|\d{3,6}(?:[ -]\d{2,6}){2,5})(?!\w)", _luhn),
     ("CARD", r"(?<![\w.-])\d{4}(?P<sep>[ -])\d{4}(?P=sep)\d{4}(?P=sep)\d{4}(?![\w-])", None),
     ("CARD", r"(?i)\bcard\b[^\d\n]{0,25}(?P<v>\d{4}[ -]?\d{4,6}[ -]?\d{4,5}(?:[ -]?\d{1,4})?)(?!\w)", None),
     ("AADHAAR", r"(?<![\w+.])[2-9]\d{3}(?P<sep>[ -]?)\d{4}(?P=sep)\d{4}(?!\w)", verhoeff),
@@ -87,8 +114,8 @@ _PATTERNS = [
     ("PASSPORT", r"(?i)\bpassport\b[^\d\n]{0,20}?\b(?P<v>[A-Z]{1,2}\d{6,8})\b", None),
     (
         "BANK_ACCOUNT",
-        r"(?i)\b(?:(?:bank )?account (?:no|num|number)|a/c(?: no)?|acct(?: no)?|bank account)\b[^\d\n]{0,20}?"
-        r"(?P<v>\b[A-Z]{0,2}\d(?:[ -]?\d){7,25})(?!\w)",
+        r"(?i)(?:\b|_)(?:(?:bank )?account[ _](?:no|num|number)|a/c(?: no)?|acct(?: no)?|bank account)(?:\b|_)[^\d\n]{0,45}?"
+        r"(?P<v>\b[A-Z]{0,2}\d(?:[ -]?\d){6,25})(?!\w)",
         None,
     ),
     (
@@ -107,6 +134,9 @@ _PATTERNS = [
         r"(?P<v>[+(]?\d(?:[ ().-]{0,2}\d){7,14})(?!\w)",
         None,
     ),
+    ("ADDRESS", _ADDRESS, None),
+    ("ADDRESS", _ADDRESS_CONTEXT, None),
+    ("NAME", _NAME, None),
 ]
 _COMPILED = [(kind, re.compile(pattern), check) for kind, pattern, check in _PATTERNS]
 
