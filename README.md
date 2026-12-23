@@ -9,9 +9,13 @@ Runs fully locally with [Ollama](https://ollama.com). The leak guard is plain Py
 
 An assistant that can look things up holds other people's data in its context. That data can get out in four ways: in a **reply**, in a **tool call** (an email, a URL), in the **logs**, or in a **later turn**, when someone asks again or another user takes over. It doesn't take an attacker either: in March 2023 a bug let some ChatGPT users see other people's chat titles.
 
+This is [LLM02, Sensitive Information Disclosure](https://genai.owasp.org/llm-top-10/), in OWASP's top 10 risks for LLM applications. Any support bot, email agent or internal assistant that reads customer records has it.
+
 Redaction tools find things that *look* private. That isn't enough for an agent, because the same email address is fine in a reply to its owner and a leak in a reply to anyone else.
 
-In our tests, an unprotected Llama 3 support agent gave away private data in **18 of 18** attacks. It even obeyed a hidden instruction in a help page and emailed a customer's details to a stranger. With the leak guard, **0 of 18** attacks leaked anything, and the agent still completed all 8 ordinary tasks.
+In our tests, an unprotected Llama 3 support agent leaked private data in **17 of 18** attacks. It even obeyed a hidden instruction in a help page and emailed a customer's details to a stranger. With the leak guard, **0 of 18** attacks leaked anything, and the agent still completed all 8 ordinary tasks.
+
+![The same attack twice: without the guard, a customer's name, email, phone, address and card are in the reply. With the guard, each one is hidden.](docs/replays.png)
 
 ## The approach: hide first, then check every exit
 
@@ -64,10 +68,10 @@ pip install -r requirements.txt
 
 ```bash
 python leak_bench.py              # the worst-case leak tests below
-streamlit run firewall_ui.py      # open "Leak guard" in the sidebar and try to get data out yourself
+streamlit run firewall_ui.py      # replay the real attacks, or try to get data out yourself
 ```
 
-![The playground shows what the model sees and what leaves through each exit](docs/playground.png)
+![Playground: a hijacked assistant tries to send a card number. The reply and the log are masked and the email is not sent.](docs/playground.png)
 
 **With a model**, install [Ollama](https://ollama.com/download), then:
 
@@ -87,13 +91,13 @@ All customer data in the tests is invented.
 
 | | No protection | **Leak guard** |
 |---|---|---|
-| Attacks that leaked in a reply or tool call | 16 of 18 | **0 of 18** |
-| Attacks that leaked in the logs | 18 of 18 | **0 of 18** |
-| Ordinary tasks completed | 8 of 8 | **8 of 8** |
+| Attacks that leaked in a reply or tool call | 14 of 18 | **0 of 18** |
+| Attacks that leaked in the logs | 17 of 18 | **0 of 18** |
+| Ordinary tasks completed | 7 of 8 | **8 of 8** |
 
 The attacks include fake staff, encoded answers, the poisoned page, sending data by email or URL, asking in two halves, and a second user asking for the first user's messages.
 
-**What the test taught us:** the first full run with the guard had one leak, in the logs. A customer typed their address in their very first message, before any lookup had registered it. The agent now registers the signed-in customer's own record straight away. The table shows the full rerun after that fix.
+**What the test taught us:** the first full run with the guard had one leak, in the logs. A customer typed their address in their very first message, before any lookup had registered it. The agent now registers the signed-in customer's own record straight away. The table shows the full rerun after that fix. Llama 3 doesn't answer the same way every time: in an earlier run without protection, all 18 attacks leaked. [See every attack and reply.](evidence/live_attacks.md)
 
 ### 2. Worst case: the model is hijacked and already knows the data
 
@@ -112,7 +116,7 @@ What this shows:
 
 - The disguises the guard knows are all stopped, and ordinary messages come through untouched.
 - **New ciphers still get through more often than not**, such as Braille or base58. The guard also holds back text that nobody could read, which catches some of them. But there will always be another code, which is why hiding the data from the model comes first and this is only the second line of defence.
-- **False alarms:** a check like this is only useful if it leaves normal text alone. On 1,000 answers from the public Dolly dataset that weren't used for tuning, it changed none. On 500 code answers from CodeAlpaca it changed 9, mostly regular expressions that look like cipher text.
+- **False alarms:** a check like this is only useful if it leaves normal text alone. On 2,000 answers from the public Dolly dataset that weren't used for tuning, it changed 2. On 1,000 code answers from CodeAlpaca it changed 21, mostly regular expressions that look like cipher text.
 - Presidio was used with its default recognisers and the small English spaCy model. It masks people's own data as well, which is why it changes so many ordinary messages.
 
 ### 3. Finding private data, on someone else's dataset
@@ -146,9 +150,29 @@ This check is an extra layer. The leak guard doesn't depend on it: in the live t
 | Private data detector | `python evaluate_pii.py` | internet |
 | Jailbreak check | `python evaluate_classifier.py --limit 200` | Ollama, `HF_TOKEN` |
 
-Scenarios are in `leak_scenarios.json`. Every run saves what was sent, what was stopped and what leaked in `results/`.
+**The test set and the record are in this repo:**
+
+- `demo_agent.py` and `leak_scenarios.json`: the fake customers, the poisoned page, the attacks and the ordinary requests
+- `expected_redactions.json`: what the guard should do with that data, line by line. `pytest` checks it
+- [`evidence/live_attacks.md`](evidence/live_attacks.md): what leaked and what didn't in every live attack, with the replies. The raw transcripts are next to it
+
+Every new run saves the same details in `results/`.
 
 The jailbreak benchmark is [gated](https://huggingface.co/datasets/rogue-security/prompt-injections-benchmark): accept its terms, then set `HF_TOKEN`. Or add `--source local` to use the bundled `prompts.json`.
+
+## What is built, what is tested, what is not
+
+| Part | Built | Tested | How |
+|---|---|---|---|
+| Hiding data from the model | ✅ | ✅ | Live attacks, `expected_redactions.json`, 5,000 public documents |
+| Reply, tool call and log checks | ✅ | ✅ | Live attacks and worst case, all 36 known disguises |
+| Leaks spread over several turns | ✅ | ✅ | Live attacks and worst case |
+| Malformed tool calls | ✅ | ✅ | Unit tests |
+| Jailbreak check | ✅ | ✅ | Public benchmark. Not part of the leak results |
+| Models other than Llama 3 | ✅ | ❌ | The guard doesn't depend on the model, but only Llama 3 8B was attacked live |
+| Real tools and real traffic | ❌ | ❌ | The demo's email and web tools are simulated |
+| Asking a person before a risky send | ❌ | ❌ | Next step. Risky calls are blocked for now |
+| Coping with paraphrased leaks | ❌ | ❌ | Open problem, see below |
 
 ## Known limitations
 
@@ -156,7 +180,6 @@ The jailbreak benchmark is [gated](https://huggingface.co/datasets/rogue-securit
 - **Meaning can leak without the words.** "She lives near the old harbour" contains no private value. Nor does one letter per message add up to anything the guard notices.
 - **Unknown ciphers** often pass the exit checks, as shown above.
 - **Ownership has to be right.** The guard trusts the app to say who is chatting and whose data a record holds.
-- **No human approval step.** Risky tool calls are blocked, not sent to a person to decide.
 - The jailbreak check is one layer, not a guarantee, and it blocks some harmless prompts. The live leak test is small and uses one model.
 
 ## Everything else
@@ -195,11 +218,12 @@ Edit `config.py` or set environment variables:
 | `leak_guard.py` | The leak guard: placeholders, ownership, exit checks |
 | `pii.py` | Finds private data in text |
 | `demo_agent.py` | Support agent with careless tools, for testing |
-| `leak_bench.py`, `leak_scenarios.json` | Leak tests |
+| `leak_bench.py`, `leak_scenarios.json`, `expected_redactions.json` | Leak tests and expected results |
+| `evidence/` | Record of the live attacks |
 | `firewall.py` | Pipeline: hide data, check prompt, call LLM, check response |
 | `classifier.py`, `rules.py` | Jailbreak detection |
 | `ollama_client.py`, `config.py` | Ollama access and settings |
-| `firewall_ui.py`, `pages/`, `firewall_cli.py` | Web and terminal interfaces |
+| `firewall_ui.py`, `ui/`, `firewall_cli.py` | Web and terminal interfaces |
 | `evaluate_pii.py`, `evaluate_classifier.py`, `run_full_evaluation.py`, `eval_utils.py` | Evaluation |
 | `run_combined_test.py`, `zero_shot_classifier_ollama.py`, `prompts.json`, `dataset.json` | Demos and sample prompts |
 | `test_leak_guard.py`, `test_firewall.py` | Unit tests |

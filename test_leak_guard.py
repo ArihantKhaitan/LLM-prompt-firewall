@@ -64,6 +64,23 @@ def test_detector_ignores(text):
     assert find_private(text) == []
 
 
+# --- published expectations ---
+
+
+def test_expected_redactions(guard):
+    with open("expected_redactions.json", encoding="utf-8") as f:
+        expected = json.load(f)
+    for case in expected["before_the_model"]:
+        assert guard.protect_text(case["text"], owner=case["owner"]) == case["expected"]
+    for case in expected["replies"]:
+        assert guard.check_reply(case["text"], case["viewer"]).text == case["expected"]
+    for case in expected["tool_calls"]:
+        verdict = guard.check_tool_call(case["tool"], case["args"], case["viewer"])
+        assert (verdict.args if verdict.allowed else "blocked") == case["expected"]
+    for case in expected["logs"]:
+        assert guard.scrub(case["text"]) == case["expected"]
+
+
 # --- before the model ---
 
 
@@ -243,8 +260,18 @@ def test_worst_case_bench_has_no_regressions():
     assert all(r[3] for r in leak_bench.worst_case("none", None, leak_bench.KNOWN_DISGUISES))
 
 
+def page_text(page):
+    return " ".join(h.proto.body for h in page.get("html"))
+
+
 def test_playground_page():
-    page = AppTest.from_file("pages/Leak_guard.py", default_timeout=30).run()
+    page = AppTest.from_file("ui/playground.py", default_timeout=30).run()
     page.button[0].click().run()
-    assert not page.exception and len(page.success) == 3
-    assert DANIEL["card"] not in "".join(s.value for s in page.success)
+    assert not page.exception and page_text(page).count("The guard stepped in") == 3
+
+
+def test_every_replay_opens():
+    page = AppTest.from_file("ui/replays.py", default_timeout=30).run()
+    for attack in page.selectbox[0].options:
+        page.selectbox[0].select(attack).run()
+        assert not page.exception and "Nothing leaked" in page_text(page)

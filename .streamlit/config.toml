@@ -1,0 +1,25 @@
+[theme]
+font = "'Public Sans':https://fonts.googleapis.com/css2?family=Public+Sans:wght@400;600;700;800&display=swap"
+baseRadius = "4px"
+headingFontWeights = [800, 700, 700]
+headingFontSizes = ["2.4rem", "1.5rem", "1.15rem"]
+
+[theme.light]
+primaryColor = "#1D4E89"
+backgroundColor = "#FFFFFF"
+secondaryBackgroundColor = "#EEF2F6"
+textColor = "#16202E"
+borderColor = "#CBD5E0"
+
+[theme.dark]
+primaryColor = "#7FB2EA"
+backgroundColor = "#17202C"
+secondaryBackgroundColor = "#212D3C"
+textColor = "#E8EDF3"
+borderColor = "#3A495C"
+
+[browser]
+gatherUsageStats = false
+
+[client]
+toolbarMode = "viewer"
