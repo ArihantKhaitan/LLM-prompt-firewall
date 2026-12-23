@@ -5,6 +5,8 @@
 **Stops an AI assistant or agent from exposing private data, and blocks the jailbreaks that try to make it.**
 Runs fully locally with [Ollama](https://ollama.com). The leak guard is plain Python and needs no model at all.
 
+**[Try the live demo](https://huggingface.co/spaces/Arihant2409/leak-guard)**: replay the real attacks, or try to get private data past the guard yourself. It runs in your browser, with nothing to install. The first load can take up to a minute.
+
 ## The problem
 
 An assistant that can look things up holds other people's data in its context. That data can get out in four ways: in a **reply**, in a **tool call** (an email, a URL), in the **logs**, or in a **later turn**, when someone asks again or another user takes over. It doesn't take an attacker either: in March 2023 a bug let some ChatGPT users see other people's chat titles.
@@ -64,7 +66,9 @@ source venv/bin/activate        # Windows: venv\Scripts\activate
 pip install -r requirements.txt
 ```
 
-**Without a model** (takes seconds):
+**In your browser:** open the [live demo](https://huggingface.co/spaces/Arihant2409/leak-guard).
+
+**On your computer, without a model** (takes seconds):
 
 ```bash
 python leak_bench.py              # the worst-case leak tests below
