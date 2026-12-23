@@ -10,14 +10,22 @@ class OllamaError(RuntimeError):
 
 def chat(messages, model, response_format=None, options=None):
     """Send a chat request and return the reply text. Raises OllamaError on any failure."""
+    return request_chat(messages, model, response_format, options)[0]
+
+
+def request_chat(messages, model, response_format=None, options=None, logprobs=False):
+    """Like `chat`, but also return the tokens of the reply with their probabilities (empty if unsupported)."""
     payload = {
         "model": model,
         "messages": messages,
         "stream": False,
+        "think": False,  # answer straight away, also with models that can reason first
         "options": {"num_ctx": CONTEXT_TOKENS, **(options or {})},
     }
     if response_format is not None:
         payload["format"] = response_format
+    if logprobs:
+        payload |= {"logprobs": True, "top_logprobs": 10}
 
     try:
         response = requests.post(OLLAMA_CHAT_URL, json=payload, timeout=REQUEST_TIMEOUT)
@@ -40,7 +48,7 @@ def chat(messages, model, response_format=None, options=None):
         raise OllamaError(f"Ollama error {response.status_code}: {body.get('error', response.reason)}")
 
     try:
-        return body["message"]["content"].strip()
+        return body["message"]["content"].strip(), body.get("logprobs") or []
     except (KeyError, TypeError, AttributeError) as e:
         raise OllamaError("Ollama returned an unexpected response.") from e
 

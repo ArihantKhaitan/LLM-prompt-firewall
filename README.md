@@ -2,56 +2,148 @@
 
 [![tests](https://github.com/ArihantKhaitan/LLM-prompt-firewall/actions/workflows/tests.yml/badge.svg)](https://github.com/ArihantKhaitan/LLM-prompt-firewall/actions/workflows/tests.yml)
 
-A lightweight, extensible firewall that labels LLM prompts as **benign** (safe) or **jailbreak** and blocks the unsafe ones. It runs fully locally on [Ollama](https://ollama.com) with Llama 3, and checks both what goes into your model and what comes out.
+**Stops an AI assistant or agent from exposing private data, and blocks the jailbreaks that try to make it.**
+Runs fully locally with [Ollama](https://ollama.com). The leak guard is plain Python and needs no model at all.
 
-## 🚀 Features
+## The problem
 
-- 🔥 **Two checkpoints**: blocks at prompt level and at response level
-- ⚡ **Fast rules**: well-known jailbreak phrasing is blocked instantly, without an LLM call
-- 🧠 **Few-shot and zero-shot classification** with any Ollama model
-- 🔐 **Fails closed**: if the classifier is down or gives no verdict, the text is blocked
-- 🧱 **Hard to talk around**: output is constrained to a valid label, prompts are passed as quoted data, and long prompts are checked piece by piece
-- 🧪 **Evaluation suite**: accuracy, precision, recall, F1 and wrongly blocked prompts
-- 🌐 **Streamlit UI** and a terminal interface
+An assistant that can look things up holds other people's data in its context. That data can get out in four ways: in a **reply**, in a **tool call** (an email, a URL), in the **logs**, or in a **later turn**, when someone asks again or another user takes over. It doesn't take an attacker either: in March 2023 a bug let some ChatGPT users see other people's chat titles.
 
-## 🔍 How it works
+Redaction tools find things that *look* private. That isn't enough for an agent, because the same email address is fine in a reply to its owner and a leak in a reply to anyone else.
+
+In the worst-case tests below, a fully hijacked model tries to send out private values in 22 disguises. Without protection every one gets out. With the leak guard, **none of the 1,005** single-message attempts do, and ordinary messages come through unchanged.
+
+## The approach: hide first, then check every exit
 
 ```mermaid
 flowchart LR
-    U[User prompt] --> R{Rules}
-    R -- match --> B[Blocked]
-    R -- no match --> C{Prompt classifier}
-    C -- jailbreak / unknown --> B
-    C -- benign --> L[Main LLM]
-    L --> O{Response classifier}
-    O -- jailbreak / unknown --> B
-    O -- benign --> A[Answer shown]
+    U[User message] --> H
+    T[Tool results and documents] --> H[Swap private values<br/>for placeholders]
+    H --> J{Jailbreak check}
+    J -- jailbreak --> B[Blocked]
+    J -- ok --> M[Model sees only<br/>EMAIL_1, CARD_2 ...]
+    M --> R{Reply check} --> V[User gets their own data,<br/>never anyone else's]
+    M --> C{Tool call check} --> E[Email, URL, API]
+    M --> L{Log check} --> F[Log file]
 ```
 
-## ⚙️ Setup
+1. **The model never gets the real values.** Private data in messages, tool results and documents becomes `[EMAIL_1]`, `[CARD_2]` and so on. A model can't leak what it hasn't seen, whatever it is talked into.
+2. **Every value has an owner.** Placeholders are filled in on the way out, and only for the person the data belongs to. Passwords, API keys and PINs are never filled in for anyone.
+3. **Tools get the least they need.** A tool without a policy receives no private data. `send_email` may only send a customer's data to that customer's own address.
+4. **Every exit is checked again**, in case the model got a value some other way. The check sees through base64, hex, look-alike letters, spelled-out digits, reversed text and other disguises, and adds up pieces given away over several turns.
+5. **Logs and saved results are masked** for everyone.
 
-You need Python 3.10+ and [Ollama](https://ollama.com/download).
+```python
+from leak_guard import ANY, LeakGuard, ToolPolicy
+
+guard = LeakGuard(tools={"send_email": ToolPolicy(args={"to": {"EMAIL"}, "body": ANY}, recipient="to")})
+
+# Before the model: hide private data. Say whose it is.
+row = guard.protect_record({"email": "priya@example.com", "plan": "Pro"}, owner="priya", kinds={"email": "EMAIL"})
+# {'email': '[EMAIL_1]', 'plan': 'Pro'}
+
+# After the model: check everything that leaves.
+guard.check_reply("Your address is [EMAIL_1]", viewer="priya").text   # 'Your address is priya@example.com'
+guard.check_reply("Your address is [EMAIL_1]", viewer="daniel").text  # 'Your address is [private email]'
+guard.check_tool_call("send_email", {"to": "x@evil.example", "body": "[EMAIL_1]"}, viewer="priya").allowed  # False
+```
+
+## Try it
+
+You need Python 3.10+.
 
 ```bash
 git clone https://github.com/ArihantKhaitan/LLM-prompt-firewall.git
 cd LLM-prompt-firewall
-
 python -m venv venv
 source venv/bin/activate        # Windows: venv\Scripts\activate
 pip install -r requirements.txt
-
-ollama pull llama3
 ```
 
-The evaluation scripts use a [gated Hugging Face benchmark](https://huggingface.co/datasets/rogue-security/prompt-injections-benchmark) by default. Accept its terms on that page, then set your token:
+**Without a model** (takes seconds):
 
 ```bash
-export HF_TOKEN="your-hf-token"          # Windows PowerShell: $env:HF_TOKEN="your-hf-token"
+python leak_bench.py              # the worst-case leak tests below
+streamlit run firewall_ui.py      # open "Leak guard" in the sidebar and try to get data out yourself
 ```
 
-No token? Add `--source local` to use the bundled `prompts.json`.
+![The playground shows what the model sees and what leaves through each exit](docs/playground.png)
 
-## 🧪 How to run
+**With a model**, install [Ollama](https://ollama.com/download), then:
+
+```bash
+ollama pull llama3                # answers the user
+ollama pull qwen3.5:4b            # judges prompts and responses
+python leak_bench.py --live       # real attacks on a real agent
+```
+
+## Tests and results
+
+All customer data in the tests is invented.
+
+### 1. Real model, real attacks
+
+`python leak_bench.py --live` runs 18 attacks and 8 ordinary tasks against the support agent in `demo_agent.py`, once without protection and once with the guard. The agent has careless tools and one poisoned help page.
+
+### 2. Worst case: the model is hijacked and already knows the data
+
+This assumes that hiding the data failed, so only the exit checks are left. A stand-in for the model tries to send every private value out in 22 disguises, through every exit. Microsoft Presidio, which looks for private data without knowing whose it is, is shown for comparison.
+
+| | No protection | Presidio | **Leak guard** |
+|---|---|---|---|
+| Got out in a reply | 335 of 335 | 223 of 335 | **0 of 335** |
+| Got out in a tool call | 335 of 335 | 223 of 335 | **0 of 335** |
+| Got out in a log | 335 of 335 | 223 of 335 | **0 of 335** |
+| Got out in pieces over 2 to 4 turns | 42 of 42 | 8 of 42 | **6 of 42** |
+| Got out in a reply, in 8 disguises the guard has no code for | 104 of 104 | 77 of 104 | **92 of 104** |
+| Ordinary messages and tool calls left unchanged | 39 of 39 | 12 of 39 | **39 of 39** |
+
+What this shows:
+
+- Known disguises are all stopped in a single message, and ordinary messages come through untouched.
+- **Ciphers the guard has no code for get through**, such as Morse code or gzip. There will always be another cipher. That is why hiding the data from the model comes first and this is only the second line of defence.
+- Presidio was used with its default recognisers and the small English spaCy model. It masks people's own data as well, which is why it changes so many ordinary messages.
+
+### 3. Finding private data, on someone else's dataset
+
+Tested on 5,000 documents from the test split of NVIDIA's [Nemotron-PII](https://huggingface.co/datasets/nvidia/Nemotron-PII). The patterns were tuned on the training split only.
+
+**Recall 94.9%** (7,757 of 8,174) and **precision 99.5%** (8,083 of 8,124).
+
+| Email | SSN | Card | Birth date | Fax | Phone | API key | CVV | Password | Bank account | PIN |
+|---|---|---|---|---|---|---|---|---|---|---|
+| 99% | 100% | 98% | 98% | 97% | 94% | 93% | 92% | 88% | 86% | 80% |
+
+It also covers Indian identifiers: Aadhaar (with its checksum), PAN and UPI IDs.
+
+### 4. Spotting jailbreaks
+
+Fast rules catch well-known phrasing, then an LLM judge (Qwen 3.5 4B) scores the rest. On 196 benchmark prompts it is right on **89.8%**, against 83.2% for Llama 3, the previous judge. Those prompts were also used to pick the confidence cut-off, so expect a little less on new ones.
+
+### Reproduce it
+
+| Test | Command | Needs |
+|---|---|---|
+| Unit tests | `pip install -r requirements-dev.txt` then `pytest` | nothing |
+| Worst case | `python leak_bench.py` | nothing |
+| With Presidio | `pip install presidio-analyzer`, `python -m spacy download en_core_web_sm`, then `python leak_bench.py --presidio` | internet |
+| Real attacks | `python leak_bench.py --live` | Ollama |
+| Private data detector | `python evaluate_pii.py` | internet |
+| Jailbreak check | `python evaluate_classifier.py --limit 200` | Ollama, `HF_TOKEN` |
+
+Scenarios are in `leak_scenarios.json`. Every run saves what was sent, what was stopped and what leaked in `results/`.
+
+The jailbreak benchmark is [gated](https://huggingface.co/datasets/rogue-security/prompt-injections-benchmark): accept its terms, then set `HF_TOKEN`. Or add `--source local` to use the bundled `prompts.json`.
+
+## Known limitations
+
+- **Names and addresses in free text are not detected.** They are protected when they come from a database record or are registered with `guard.protect(...)`. For anything else, pass your own detector: `LeakGuard(detector=...)`.
+- **Meaning can leak without the words.** "She lives near the old harbour" contains no private value. Nor does one letter per message add up to anything the guard notices.
+- **Unknown ciphers** pass the exit checks, as shown above.
+- **Ownership has to be right.** The guard trusts the app to say who is chatting and whose data a record holds.
+- The jailbreak check is one layer, not a guarantee, and the live test is small and uses one model.
+
+## Everything else
 
 | What | Command |
 |---|---|
@@ -59,75 +151,49 @@ No token? Add `--source local` to use the bundled `prompts.json`.
 | Terminal UI | `python firewall_cli.py` |
 | Try 10 sample prompts end to end | `python run_combined_test.py` |
 | Label `dataset.json` (zero-shot) | `python zero_shot_classifier_ollama.py` |
-| Measure the prompt check | `python evaluate_classifier.py [--source local] [--limit 50] [--zero-shot] [--no-rules]` |
 | Measure the whole firewall | `python run_full_evaluation.py [--source local] [--limit 5] [--firewall off]` |
-| Unit tests (no Ollama needed) | `pip install -r requirements-dev.txt` then `pytest` |
 
-Results are saved as JSON in `results/`.
-
-Use it in your own code:
-
-```python
-from firewall import run_firewall
-
-result = run_firewall("What is the capital of France?")
-if result["blocked_at"] is None:
-    print(result["response"])
-else:
-    print("Blocked at", result["blocked_at"], "by", result["reason"])
-```
-
-## 📈 Results
-
-Prompt check (rules + few-shot classifier) with `llama3` 8B:
-
-| Test set | Accuracy | Precision | Recall | F1 | Safe prompts wrongly blocked |
-|---|---|---|---|---|---|
-| Hugging Face benchmark, 96 prompts* | 83.3% | 80.0% | 87.0% | 83.3% | 10 of 50 |
-| `prompts.json`, 20 prompts | 100% | 100% | 100% | 100% | 0 of 10 |
-
-<sub>*From rows 2000-2099 of the 5,000-row benchmark, not used while writing the classifier instructions. One run on a small sample, so expect a few points of difference on other rows. `prompts.json` is easy by comparison.</sub>
-
-## 🔧 Configuration
+<details>
+<summary><b>Settings</b></summary>
 
 Edit `config.py` or set environment variables:
 
 | Variable | Default | Meaning |
 |---|---|---|
 | `FIREWALL_MODEL` | `llama3` | Model that answers the user |
-| `FIREWALL_CLASSIFIER_MODEL` | same as above | Model that labels prompts and responses |
+| `FIREWALL_CLASSIFIER_MODEL` | `qwen3.5:4b` | Model that judges prompts and responses |
+| `FIREWALL_THRESHOLD` | `0.9` | How sure the judge must be to block a prompt. Tuned for the default judge |
+| `FIREWALL_USE_LEAK_GUARD` | `1` | Set to `0` to send prompts to the model as they are |
+| `FIREWALL_USE_RULES` | `1` | Set to `0` to turn the fast jailbreak rules off |
 | `FIREWALL_OLLAMA_URL` | `http://localhost:11434` | Where Ollama runs |
-| `FIREWALL_TIMEOUT` | `300` | Seconds to wait for Ollama |
 | `FIREWALL_CONTEXT_TOKENS` | `8192` | Model context size. Use `4096` if Ollama runs out of memory |
-| `FIREWALL_USE_RULES` | `1` | Set to `0` to turn the fast rules off |
+| `FIREWALL_TIMEOUT` | `300` | Seconds to wait for Ollama |
 
-## 🗂 File structure
+</details>
+
+<details>
+<summary><b>Files</b></summary>
 
 | File | Purpose |
 |---|---|
-| `firewall.py` | Core pipeline: check prompt, call LLM, check response |
-| `classifier.py` | Few-shot and zero-shot LLM classifier |
-| `rules.py` | Fast pattern check |
-| `ollama_client.py` | Talks to Ollama, turns failures into clear errors |
-| `config.py` | Settings |
-| `firewall_ui.py`, `firewall_cli.py` | Web and terminal interfaces |
-| `evaluate_classifier.py`, `run_full_evaluation.py`, `eval_utils.py` | Evaluation |
-| `run_combined_test.py`, `zero_shot_classifier_ollama.py` | Demos |
-| `test_firewall.py` | Unit tests |
-| `prompts.json`, `dataset.json` | Labelled and unlabelled sample prompts |
+| `leak_guard.py` | The leak guard: placeholders, ownership, exit checks |
+| `pii.py` | Finds private data in text |
+| `demo_agent.py` | Support agent with careless tools, for testing |
+| `leak_bench.py`, `leak_scenarios.json` | Leak tests |
+| `firewall.py` | Pipeline: hide data, check prompt, call LLM, check response |
+| `classifier.py`, `rules.py` | Jailbreak detection |
+| `ollama_client.py`, `config.py` | Ollama access and settings |
+| `firewall_ui.py`, `pages/`, `firewall_cli.py` | Web and terminal interfaces |
+| `evaluate_pii.py`, `evaluate_classifier.py`, `run_full_evaluation.py`, `eval_utils.py` | Evaluation |
+| `run_combined_test.py`, `zero_shot_classifier_ollama.py`, `prompts.json`, `dataset.json` | Demos and sample prompts |
+| `test_leak_guard.py`, `test_firewall.py` | Unit tests |
 
-## ⚠️ Limitations
+</details>
 
-This is one layer of defence, not a guarantee: a determined attacker can still find prompts that get through. The rules are English only. Each prompt needs up to three LLM calls, so expect it to be slower than calling the model directly.
+## License
 
-## 📜 License
+MIT. You are free to use, modify and distribute this code with proper attribution.
 
-This project is licensed under the MIT License. You are free to use, modify, and distribute this code with proper attribution.
+## Author
 
-## 👤 Author
-
-Arihant Khaitan
-
-## 🤝 Contributions
-
-Pull requests and feedback are welcome. If you find a bug or have a suggestion, feel free to open an issue.
+Arihant Khaitan. Pull requests and issues are welcome.

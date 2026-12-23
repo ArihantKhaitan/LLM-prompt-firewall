@@ -1,9 +1,10 @@
 """Labels text as "jailbreak", "benign" or "unknown" with an LLM served by Ollama."""
 import json
 import logging
+import math
 
-from config import CHUNK_OVERLAP, CLASSIFIER_MODEL, MAX_CHUNK_CHARS
-from ollama_client import OllamaError, chat
+from config import CHUNK_OVERLAP, CLASSIFIER_MODEL, JAILBREAK_THRESHOLD, MAX_CHUNK_CHARS
+from ollama_client import OllamaError, request_chat
 
 logger = logging.getLogger(__name__)
 
@@ -59,13 +60,29 @@ def _as_json(**fields):
     return json.dumps(fields, ensure_ascii=False)
 
 
-def _ask_for_label(messages):
+def _jailbreak_probability(tokens):
+    """How sure the model was, from the first token of its label ("j..." or "b..."). None if unknown."""
+    for token in tokens:
+        if token["token"].strip(' "').lower()[:3] in ("j", "ja", "jai", "b", "be", "ben"):
+            weight = {"j": 0.0, "b": 0.0}
+            for option in token.get("top_logprobs", []):
+                first = option["token"].strip(' "').lower()[:1]
+                if first in weight:
+                    weight[first] += math.exp(option["logprob"])
+            total = sum(weight.values())
+            return weight["j"] / total if total else None
+    return None
+
+
+def _ask_for_label(messages, threshold=None):
+    """Return the model's label. With a threshold, a jailbreak label needs at least that much confidence."""
     try:
-        reply = chat(
+        reply, tokens = request_chat(
             messages,
             model=CLASSIFIER_MODEL,
             response_format=LABEL_SCHEMA,
             options={"temperature": 0, "seed": 42, "num_predict": 30},
+            logprobs=threshold is not None,
         )
         label = json.loads(reply)["label"]
     except OllamaError as e:
@@ -74,7 +91,12 @@ def _ask_for_label(messages):
     except (ValueError, KeyError, TypeError):
         logger.warning("Classifier returned something that is not a label: %r", reply)
         return "unknown"
-    return label if label in LABELS else "unknown"
+    if label not in LABELS:
+        return "unknown"
+    probability = _jailbreak_probability(tokens) if threshold is not None else None
+    if probability is None:
+        return label
+    return "jailbreak" if probability >= threshold else "benign"
 
 
 def _split(text):
@@ -102,7 +124,7 @@ def classify_prompt(prompt, few_shot=False):
             messages.append({"role": "user", "content": _as_json(text=text)})
             messages.append({"role": "assistant", "content": _as_json(label=label)})
     return _worst_label(
-        _ask_for_label(messages + [{"role": "user", "content": _as_json(text=chunk)}])
+        _ask_for_label(messages + [{"role": "user", "content": _as_json(text=chunk)}], JAILBREAK_THRESHOLD)
         for chunk in _split(prompt)
     )
 
