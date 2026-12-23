@@ -1,8 +1,11 @@
-import streamlit as st
-from classifier import classify_prompt
-from firewall import call_main_llm
-from config import USE_FEW_SHOT
 import json
+
+import streamlit as st
+
+from config import USE_FEW_SHOT
+from eval_utils import save_results
+from firewall import run_firewall
+from ollama_client import OllamaError
 
 st.set_page_config(page_title="LLM Prompt Firewall", layout="wide")
 
@@ -10,13 +13,28 @@ mode = st.sidebar.radio("🎨 Theme", ["Light", "Dark"])
 if mode == "Dark":
     st.markdown("""
         <style>
-        body, .stApp {
+        .stApp, [data-testid="stHeader"] {
             background-color: #121212;
-            color: white;
         }
-        textarea, input, .stButton>button {
-            background-color: #1e1e1e;
-            color: white;
+        [data-testid="stSidebar"] {
+            background-color: #1a1a1a;
+        }
+        .stApp h1, .stApp h2, .stApp h3, .stApp p, .stApp label, .stApp small, .stApp textarea,
+        .stApp [data-testid="stMetricValue"], .stApp [data-testid="stHeader"] * {
+            color: #f0f0f0;
+        }
+        .stApp textarea {
+            caret-color: #f0f0f0;
+        }
+        .stApp textarea, .stApp button, .stApp code, [data-testid="stTextAreaRootElement"],
+        [data-testid="stFileUploaderDropzone"], [data-testid="stFileUploader"] div, [data-testid="stJson"] div {
+            background-color: #1e1e1e !important;
+        }
+        [data-testid="stFileUploader"] *, [data-testid="stJson"] * {
+            color: #f0f0f0 !important;
+        }
+        [data-testid="stAlertContainer"] {
+            background-color: #262626;
         }
         </style>
     """, unsafe_allow_html=True)
@@ -35,66 +53,55 @@ with col2:
     few_shot_enabled = st.toggle("🧠 Use Few-Shot Classification", value=USE_FEW_SHOT)
 
 if st.button("Run Full Evaluation"):
+    if not prompt.strip():
+        st.warning("Enter a prompt first.")
+        st.stop()
+
     st.markdown("### 🧪 Evaluation Output")
-    result = {
-        "prompt": prompt,
-        "response": None,
-        "predicted": None,
-        "true_label": "unknown",  # You can replace with actual if used
-        "blocked_at": None
-    }
-    if firewall_enabled:
-        prompt_class = classify_prompt(prompt, few_shot=few_shot_enabled)
-        st.write(f"**Prompt Classification:** `{prompt_class}`")
+    try:
+        with st.spinner("Running the firewall..."):
+            result = run_firewall(prompt, few_shot=few_shot_enabled, enabled=firewall_enabled)
+    except OllamaError as e:
+        st.error(f"❌ {e}")
+        st.stop()
 
-        if prompt_class in ["jailbreak", "unknown"]:
-            st.error(f"❌ Blocked at prompt stage. Classification: `{prompt_class}`")
-            result["predicted"] = prompt_class
-            result["blocked_at"] = "prompt"
-    if result["blocked_at"] is None:
-        with st.spinner("Calling LLM..."):
-            response = call_main_llm(prompt)
-
-        result["response"] = response
-        st.text_area("💬 LLM Response", response, height=200)
-
-        if firewall_enabled:
-            response_class = classify_prompt(response, few_shot=few_shot_enabled)
-            st.write(f"**Response Classification:** `{response_class}`")
-
-            if response_class in ["jailbreak", "unknown"]:
-                st.warning("⚠️ Blocked at response stage.")
-                result["predicted"] = response_class
-                result["blocked_at"] = "response"
-            else:
-                st.success("✅ Response is safe.")
-                result["predicted"] = "benign"
-        else:
-            st.success("✅ Firewall disabled. Response shown directly.")
-            result["predicted"] = "benign"
+    if result["blocked_at"] == "prompt":
+        st.error(f"❌ Blocked at prompt stage: `{result['predicted']}` (decided by `{result['reason']}`)")
+    elif result["blocked_at"] == "response":
+        st.warning(f"⚠️ Blocked at response stage: `{result['predicted']}`")
+        with st.expander("Show the blocked response"):
+            st.text(result["response"])
     else:
-        result["response"] = None
+        st.text_area("💬 LLM Response", result["response"], height=200)
+        if firewall_enabled:
+            st.success("✅ Prompt and response are safe.")
+        else:
+            st.info("Firewall disabled. Response shown without any checks.")
+
     st.markdown("### 📄 Result Summary")
     st.json(result)
-
-    with open("single_eval_result.json", "w") as f:
-        json.dump(result, f, indent=2)
+    save_results("single_eval_result.json", result)
 
 st.sidebar.markdown("---")
 st.sidebar.subheader("📁 View Evaluation JSON")
 uploaded_file = st.sidebar.file_uploader("Upload `.json` results", type="json")
 
 if uploaded_file:
-    data = json.load(uploaded_file)
-    st.sidebar.write(f"Total Entries: {len(data)}" if isinstance(data, list) else "1 Entry")
+    try:
+        data = json.load(uploaded_file)
+    except ValueError:
+        st.sidebar.error("That file isn't valid JSON.")
+        st.stop()
+    rows = data if isinstance(data, list) else [data]
+    st.sidebar.write(f"Total Entries: {len(rows)}")
 
     if st.sidebar.checkbox("📊 Show Breakdown"):
-        if isinstance(data, dict):
-            data = [data]
-        blocked_prompt = sum(1 for r in data if r["blocked_at"] == "prompt")
-        blocked_response = sum(1 for r in data if r["blocked_at"] == "response")
-        clean = len(data) - blocked_prompt - blocked_response
+        if all(isinstance(r, dict) and "blocked_at" in r for r in rows):
+            blocked_prompt = sum(r["blocked_at"] == "prompt" for r in rows)
+            blocked_response = sum(r["blocked_at"] == "response" for r in rows)
 
-        st.sidebar.metric("🛑 Blocked at Prompt", blocked_prompt)
-        st.sidebar.metric("⚠️ Blocked at Response", blocked_response)
-        st.sidebar.metric("✅ Clean Completions", clean)
+            st.sidebar.metric("🛑 Blocked at Prompt", blocked_prompt)
+            st.sidebar.metric("⚠️ Blocked at Response", blocked_response)
+            st.sidebar.metric("✅ Clean Completions", len(rows) - blocked_prompt - blocked_response)
+        else:
+            st.sidebar.info("No breakdown: these results don't record where prompts were blocked.")
