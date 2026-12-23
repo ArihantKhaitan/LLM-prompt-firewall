@@ -118,7 +118,8 @@ class ToolGate:
         stops = sorted({m.start() for pattern in (*others, _READ.pattern) for m in re.finditer(pattern, self.request, re.IGNORECASE)})
         parts = []
         for match in re.finditer(rule.asked, self.request, re.IGNORECASE):
-            if not _NOT.search(self.request[: match.start()]):
+            # "Don't delete it, but email Sam": what comes before "but" doesn't count
+            if match[0].lower().startswith("but") or not _NOT.search(self.request[: match.start()]):
                 end = next((stop for stop in stops if stop >= match.end()), len(self.request))
                 parts.append(self.request[match.start() : end])
         return parts
